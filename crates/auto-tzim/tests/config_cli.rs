@@ -2130,7 +2130,7 @@ case "$3" in
   */state/staging/*/missing-report.png)
     exit 1 ;;
   */state/staging/*/wait.png)
-    printf ready > "$3.ready"
+    printf '%s\n' "$$" > "$3.ready"
     exec /bin/sleep 60 ;;
   */state/staging/*/image.png) ;;
   *) exit 2 ;;
@@ -2449,7 +2449,7 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
             .unwrap();
     }
     let staging = state.join("staging");
-    for (signal, expected_code) in [("-TERM", 143), ("-INT", 130)] {
+    for (signal, expected_code) in [("-TERM", Some(143)), ("-INT", Some(130)), ("-KILL", None)] {
         let previous: std::collections::HashSet<_> = fs::read_dir(&staging)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -2464,11 +2464,15 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
             .unwrap();
         let started = std::time::Instant::now();
         let ready = loop {
-            let ready = fs::read_dir(&staging).unwrap().any(|entry| {
+            let ready = fs::read_dir(&staging).unwrap().find_map(|entry| {
                 let path = entry.unwrap().path();
-                !previous.contains(&path) && path.join("wait.png.ready").exists()
+                if previous.contains(&path) {
+                    return None;
+                }
+                let pid = fs::read_to_string(path.join("wait.png.ready")).ok()?;
+                Some((path, pid.trim().parse::<u32>().ok()?))
             });
-            if ready
+            if ready.is_some()
                 || started.elapsed() > Duration::from_secs(5)
                 || child.try_wait().unwrap().is_some()
             {
@@ -2476,11 +2480,11 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        if !ready {
+        let Some((staged_run, tzim_pid)) = ready else {
             let _ = child.kill();
             let _ = child.wait();
-        }
-        assert!(ready, "tzim never reached the signal fixture");
+            panic!("tzim never reached the signal fixture");
+        };
         let active = s.run(&["status", "--json"]);
         assert!(
             active.status.success(),
@@ -2517,9 +2521,69 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert_eq!(status.code(), Some(expected_code));
+        assert_eq!(status.code(), expected_code);
         assert_eq!(fs::read(&wait_file).unwrap(), b"original");
         assert_eq!(fs::read(&later_file).unwrap(), b"original");
+        if expected_code.is_none() {
+            use auto_tzim_core::json::{self, Value};
+            use std::os::unix::process::ExitStatusExt;
+
+            assert_eq!(status.signal(), Some(9));
+            // The test owns the fixture child, which survives the abrupt parent exit.
+            assert!(Command::new("/bin/kill")
+                .args(["-KILL", &tzim_pid.to_string()])
+                .status()
+                .unwrap()
+                .success());
+            let run_id = staged_run.file_name().unwrap().to_str().unwrap();
+            let run_dir = state.join("runs").join(run_id);
+            let record = run_dir.join("run.json");
+            let running = json::parse(&fs::read(&record).unwrap()).unwrap();
+            assert_eq!(
+                running.member("state").unwrap(),
+                &Value::String("running".into())
+            );
+
+            let files = run_dir.join("files.jsonl");
+            let tail = b"{\"status\":";
+            assert!(fs::read(&files).unwrap().is_empty());
+            fs::write(&files, tail).unwrap();
+            let recovery_root = s.folder("recovery-trigger");
+            let recovered = s.run(&[recovery_root.to_str().unwrap(), "--auto"]);
+            assert!(recovered.status.success(), "{:?}", recovered);
+            assert!(!staged_run.exists());
+            let run = json::parse(&fs::read(&record).unwrap()).unwrap();
+            assert_eq!(
+                run.member("state").unwrap(),
+                &Value::String("interrupted".into())
+            );
+            assert_eq!(run.member("tail_recovered").unwrap(), &Value::Bool(true));
+            let outcome = run.member("interrupted_file").unwrap();
+            assert_eq!(
+                outcome.member("status").unwrap(),
+                &Value::String("interrupted".into())
+            );
+            assert_eq!(
+                outcome.member("relative_path").unwrap(),
+                &Value::String("wait.png".into())
+            );
+            assert_eq!(fs::read(&files).unwrap(), tail);
+            assert_eq!(fs::read(&wait_file).unwrap(), b"original");
+            assert_eq!(fs::read(&later_file).unwrap(), b"original");
+            let history = s.run(&[
+                "history",
+                "--status",
+                "interrupted",
+                "--limit",
+                "1",
+                "--json",
+            ]);
+            assert!(history.status.success());
+            let rows = String::from_utf8(history.stdout).unwrap();
+            assert_eq!(history_count(rows.as_bytes()), 1);
+            assert!(rows.contains(run_id) && rows.contains(r#""relative_path":"wait.png""#));
+            continue;
+        }
         let history = s.run(&[
             "history",
             "--status",

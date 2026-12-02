@@ -4,6 +4,8 @@
 
 Use `auto-tzim status` and `auto-tzim history --limit 20` to inspect the latest run. A handled SIGINT or SIGTERM records the current and remaining files as interrupted. After an abrupt process exit, a record may still say `running` until the next apply takes the run lock and recovers it. Earlier completed replacements remain in place.
 
+If `SIGKILL` stops the CLI while `tzim` is processing, the child may outlive the CLI. Its input is the staged copy. The next apply cleans up the private staging directory during recovery.
+
 ## Backup left beside a file
 
 An interrupted install can leave a sibling named `.auto-tzim-old-<run-id>-<sequence>`. Keep it and the local state directory. The next apply replays the journal before processing new files.

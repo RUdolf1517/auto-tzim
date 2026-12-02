@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug)]
 pub enum InstallError {
     Source(StageError),
+    SourceChangedBeforeSwap,
     Verification(RunError),
     ChangedReplacement,
     DifferentFilesystem,
@@ -81,8 +82,10 @@ pub fn install(
     journal: &mut InstallJournal,
     replacement: VerifiedReplacement,
 ) -> Result<(), InstallError> {
-    let check =
-        || check_source(&replacement.root, &replacement.source).map_err(InstallError::Source);
+    let check = || match check_source(&replacement.root, &replacement.source) {
+        Err(StageError::SourceChanged) => Err(InstallError::SourceChangedBeforeSwap),
+        result => result.map_err(InstallError::Source),
+    };
     let source = check()?;
     let parent = source.parent().expect("checked source has a parent");
     let directory = File::open(parent)?;
@@ -157,10 +160,40 @@ pub fn install(
     fs::hard_link(&reservation_path, &backup)?;
     #[cfg(test)]
     tests::checkpoint("reserved");
-    check()?;
+    #[cfg(test)]
+    tests::change_source_before_swap(&source);
     let slot = fs::symlink_metadata(&backup)?;
     if !slot.is_file() || slot.dev() != reservation.dev() || slot.ino() != reservation.ino() {
         return Err(InstallError::Source(StageError::SourceChanged));
+    }
+    if let Err(error) = check() {
+        if matches!(error, InstallError::SourceChangedBeforeSwap) {
+            let current_parent = fs::symlink_metadata(parent)?;
+            let opened_parent = directory.metadata()?;
+            if fs::canonicalize(parent)? != parent
+                || current_parent.dev() != opened_parent.dev()
+                || current_parent.ino() != opened_parent.ino()
+            {
+                return Err(InstallError::Source(StageError::SourceChanged));
+            }
+            journal.append("discarded", &key)?;
+            #[cfg(test)]
+            tests::checkpoint("discarded");
+            let slot = fs::symlink_metadata(&backup)?;
+            if !slot.is_file()
+                || slot.dev() != reservation.dev()
+                || slot.ino() != reservation.ino()
+                || slot.len() != 0
+                || slot.nlink() != 2
+            {
+                return Err(InstallError::Source(StageError::SourceChanged));
+            }
+            fs::remove_file(&backup)?;
+            directory.sync_all()?;
+            fs::remove_file(&reservation_path)?;
+            File::open(staging_dir)?.sync_all()?;
+        }
+        return Err(error);
     }
     fs::rename(&source, &backup)?;
     directory.sync_all()?;
@@ -211,6 +244,15 @@ mod tests {
         }
     }
 
+    pub(super) fn change_source_before_swap(source: &Path) {
+        if matches!(
+            std::env::var("AT05_CRASH_POINT").as_deref(),
+            Ok("discarded" | "changed")
+        ) {
+            fs::write(source, b"external edit").unwrap();
+        }
+    }
+
     #[test]
     fn install_crash_child() {
         let Some(base) = std::env::var_os("AT05_CRASH_FIXTURE") else {
@@ -230,7 +272,12 @@ mod tests {
             root,
         };
         let mut journal = InstallJournal::create(&base, "crash").unwrap();
-        install(&mut journal, replacement).unwrap();
+        let result = install(&mut journal, replacement);
+        if std::env::var("AT05_CRASH_POINT").as_deref() == Ok("changed") {
+            assert!(matches!(result, Err(InstallError::SourceChangedBeforeSwap)));
+            return;
+        }
+        result.unwrap();
         panic!("install did not reach the requested crash point");
     }
 
@@ -253,6 +300,8 @@ mod tests {
                 Some(Recovery::OriginalPresent),
             ),
             ("reserved", b"original", Some(Recovery::OriginalPresent)),
+            ("discarded", b"external edit", Some(Recovery::SourceChanged)),
+            ("changed", b"external edit", Some(Recovery::SourceChanged)),
             ("moved", b"original", Some(Recovery::OriginalRestored)),
             ("published", b"small", Some(Recovery::ReplacementPresent)),
             ("old_removed", b"small", Some(Recovery::ReplacementPresent)),
@@ -269,13 +318,29 @@ mod tests {
                 .env("AT05_CRASH_POINT", point)
                 .output()
                 .unwrap();
-            assert_eq!(
-                output.status.signal(),
-                Some(9),
-                "{point}: {}",
-                String::from_utf8_lossy(&output.stdout)
-            );
-            let recovered = recover(&base.join("journal.jsonl"), &root, "crash").unwrap();
+            if point == "changed" {
+                assert!(output.status.success(), "{:?}", output);
+            } else {
+                assert_eq!(output.status.signal(), Some(9), "{point}: {:?}", output);
+            }
+            let journal_path = base.join("journal.jsonl");
+            if point == "discarded" {
+                let backup = root.join(".auto-tzim-old-crash-1");
+                let reservation = base.join(".auto-tzim-reserve-1");
+                fs::remove_file(&backup).unwrap();
+                fs::write(&backup, b"foreign backup").unwrap();
+                assert_eq!(
+                    recover(&journal_path, &root, "crash").unwrap(),
+                    vec![(PathBuf::from("photo.png"), Recovery::Unresolved)]
+                );
+                assert_eq!(fs::read(&backup).unwrap(), b"foreign backup");
+                fs::remove_file(&backup).unwrap();
+                fs::hard_link(reservation, backup).unwrap();
+            }
+            let recovered = recover(&journal_path, &root, "crash").unwrap();
+            if point == "discarded" {
+                assert_eq!(recover(&journal_path, &root, "crash").unwrap(), recovered);
+            }
             assert_eq!(
                 recovered,
                 outcome
@@ -403,6 +468,7 @@ mod tests {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recovery {
     OriginalPresent,
+    SourceChanged,
     OriginalRestored,
     ReplacementPresent,
     Unresolved,
@@ -475,7 +541,13 @@ pub fn recover(
                 let original = states
                     .remove(&path)
                     .ok_or_else(|| invalid("missing original identity"))?;
-                pending.insert(path, (original, name, row));
+                pending.insert(path, (original, name, row, false));
+            }
+            "discarded" => {
+                let (_, _, _, discarded) = pending
+                    .get_mut(&path)
+                    .ok_or_else(|| invalid("missing discarded installation"))?;
+                *discarded = true;
             }
             "committed" => {
                 pending.remove(&path);
@@ -488,11 +560,11 @@ pub fn recover(
         return Err(invalid("run root changed"));
     }
     let mut results = Vec::new();
-    for (path, (original, name, row)) in pending {
+    for (path, (original, name, row, discarded)) in pending {
         let source = root.join(&path);
         let parent = source.parent().ok_or_else(|| invalid("missing parent"))?;
         let result = if fs::canonicalize(parent).ok().as_deref() == Some(parent) {
-            recover_file(&source, &parent.join(name), &original, &row)?
+            recover_file(&source, &parent.join(name), &original, &row, discarded)?
         } else {
             Recovery::Unresolved
         };
@@ -506,11 +578,16 @@ fn recover_file(
     backup: &Path,
     original: &crate::stability::Identity,
     row: &crate::json::Value,
+    discarded: bool,
 ) -> io::Result<Recovery> {
-    let current = regular_identity(source)?;
     let old = regular_identity(backup)?;
-    if current.as_ref() == Some(original) {
-        if let Some(old) = old {
+    let current = if discarded {
+        None
+    } else {
+        regular_identity(source)?
+    };
+    if discarded || current.as_ref() == Some(original) {
+        if let Some(old) = &old {
             if old.dev != number(row, "reserved_dev")?
                 || old.ino != number(row, "reserved_ino")?
                 || old.size != 0
@@ -519,11 +596,16 @@ fn recover_file(
                 return Ok(Recovery::Unresolved);
             }
             fs::remove_file(backup)?;
+        }
+        if discarded || old.is_some() {
             sync_parent(source)?;
         }
-        return Ok(Recovery::OriginalPresent);
+        return Ok(if discarded {
+            Recovery::SourceChanged
+        } else {
+            Recovery::OriginalPresent
+        });
     }
-
     if let Some(identity) = current {
         if let Some(mut old) = old.clone() {
             if identity == old && identity.links == 2 {

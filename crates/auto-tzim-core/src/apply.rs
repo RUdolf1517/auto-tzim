@@ -86,14 +86,14 @@ pub fn apply_row(
         return Err(ApplyError::Runner(RunError::Interrupted(signal)));
     }
     if let Some(replacement) = result.into_replacement() {
-        // Once installation starts, leave staging available for recovery on error.
-        match staging::check_source(root, &row.candidate) {
-            Ok(_) => install::install(journal, replacement).map_err(ApplyError::Install)?,
-            Err(StageError::SourceChanged) => {
+        match install::install(journal, replacement) {
+            Ok(()) => {}
+            Err(InstallError::SourceChangedBeforeSwap) => {
                 fs::remove_file(staged.path()).map_err(ApplyError::Cleanup)?;
                 return Ok(changed(row));
             }
-            Err(error) => return Err(ApplyError::Stage(error)),
+            // Leave staging available for journal replay on installation errors.
+            Err(error) => return Err(ApplyError::Install(error)),
         }
     } else {
         fs::remove_file(staged.path()).map_err(ApplyError::Cleanup)?;

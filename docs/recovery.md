@@ -10,6 +10,7 @@ An interrupted install can leave a sibling named `.auto-tzim-old-<run-id>-<seque
 
 - If the original was moved aside and the replacement never appeared, recovery restores the original from the backup.
 - If a replacement appeared, recovery checks its inode and SHA-256 against the journal before removing the backup.
+- If apply detects a source edit before moving the original, it records `skipped_changed`. Recovery of an interrupted discard checks and removes only the reservation it created beside the source.
 - If the current path or backup conflicts with the journal, apply stops and preserves the files for inspection.
 
 Use the run ID to locate `state/runs/<run-id>/journal.jsonl` and `files.jsonl` under the config directory. If the run reports unresolved recovery, preserve the original, replacement, backup and journal before attempting a manual repair.

@@ -25,6 +25,7 @@ pub struct RunMetadata<'a> {
     pub batch_id: Option<&'a str>,
     pub config_hash: &'a str,
     pub cooldown_hours: u32,
+    pub proposal: Option<&'a str>,
 }
 
 pub(crate) struct RunHistory {
@@ -67,6 +68,15 @@ impl RunHistory {
             .append(true)
             .mode(0o600)
             .open(directory.join("files.jsonl"))?;
+        if let Some(proposal) = metadata.proposal {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(directory.join("proposal.txt"))?;
+            file.write_all(proposal.as_bytes())?;
+            file.sync_all()?;
+        }
         let mode = match metadata.mode {
             Mode::Auto => "auto",
             Mode::Confirm => "confirm",

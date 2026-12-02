@@ -187,6 +187,7 @@ printf '%s\n' '{"type":"file","status":"optimized","reason_code":null,"note":nul
             batch_id: None,
             config_hash: "test-config",
             cooldown_hours: 24,
+            proposal: None,
         };
         let declined = apply_plan(
             &stage,
@@ -194,6 +195,7 @@ printf '%s\n' '{"type":"file","status":"optimized","reason_code":null,"note":nul
             &binary,
             &crate::history::RunMetadata {
                 mode: crate::history::Mode::Declined,
+                proposal: Some("example proposal\nContinue? [y/N] "),
                 ..metadata
             },
             Duration::ZERO,
@@ -205,6 +207,10 @@ printf '%s\n' '{"type":"file","status":"optimized","reason_code":null,"note":nul
         assert!(!stage.join("last-compression.json").exists());
         assert!(!stage.join("staging").exists());
         let declined_run = stage.join("runs").join(declined.run_id);
+        assert_eq!(
+            fs::read_to_string(declined_run.join("proposal.txt")).unwrap(),
+            "example proposal\nContinue? [y/N] "
+        );
         let declined_record =
             json::parse(&fs::read(declined_run.join("run.json")).unwrap()).unwrap();
         assert_eq!(
@@ -233,6 +239,7 @@ printf '%s\n' '{"type":"file","status":"optimized","reason_code":null,"note":nul
         assert_eq!(fs::read(source).unwrap(), b"small");
         assert_eq!(fs::read_dir(stage.join("staging")).unwrap().count(), 0);
         let run = stage.join("runs").join(output.run_id);
+        assert!(!run.join("proposal.txt").exists());
         let summary = json::parse(&fs::read(run.join("run.json")).unwrap()).unwrap();
         assert_eq!(
             summary.member("state").unwrap(),

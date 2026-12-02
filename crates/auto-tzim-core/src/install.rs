@@ -463,9 +463,9 @@ pub fn recover(
             "replaced" => {
                 let name = field(&row, "old")?.to_owned();
                 let prefix = format!(".auto-tzim-old-{run_id}-");
-                if !name
+                if name
                     .strip_prefix(&prefix)
-                    .is_some_and(|suffix| suffix.parse::<u64>().is_ok())
+                    .is_none_or(|suffix| suffix.parse::<u64>().is_err())
                     || !name
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))

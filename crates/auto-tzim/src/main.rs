@@ -1033,17 +1033,17 @@ fn apply_folders(
         }
     }
 
-    let declined = if matches!(mode, RunMode::Confirm) {
-        let mut prompt = std::io::stderr().lock();
+    let proposal = matches!(mode, RunMode::Confirm).then(|| {
+        let mut text = String::new();
         for plan in &plans {
-            write!(
-                prompt,
-                "{}",
-                auto_tzim_core::summary::plan_with_diagnostics(plan, true)
-            )
-            .map_err(internal)?;
+            text.push_str(&auto_tzim_core::summary::plan_with_diagnostics(plan, true));
         }
-        write!(prompt, "Originals will be deleted after each replacement is verified. There is no undo.\nContinue? [y/N] ").map_err(internal)?;
+        text.push_str("Originals will be deleted after each replacement is verified. There is no undo.\nContinue? [y/N] ");
+        text
+    });
+    let declined = if let Some(text) = &proposal {
+        let mut prompt = std::io::stderr().lock();
+        prompt.write_all(text.as_bytes()).map_err(internal)?;
         prompt.flush().map_err(internal)?;
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer).is_err()
@@ -1070,6 +1070,7 @@ fn apply_folders(
             batch_id: batch_id.as_deref(),
             config_hash,
             cooldown_hours,
+            proposal: proposal.as_deref(),
         };
         let outcome = apply::apply_plan(
             state,

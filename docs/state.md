@@ -21,6 +21,7 @@ $AUTO_TZIM_HOME/
     runs/
       <run_id>/
         run.json                 # run summary, atomically finalized
+        proposal.txt             # exact prompt shown for confirm or decline
         files.jsonl              # append-only file outcomes
         journal.jsonl            # install and recovery journal, when applicable
         in-flight.json           # temporary marker for the current file
@@ -36,7 +37,7 @@ $AUTO_TZIM_HOME/
     run.lock                     # kernel lock and holder diagnostics
 ```
 
-New state files and private directories are created with restrictive Unix permissions. The intended saved proposal and plan lifecycle log are pending. Apply diagnostics live in `logs/auto-tzim.log` beside `config.toml`, with one rotated sibling. Each file is capped at 1 MiB. The reader shows the last 30 days of events.
+New state files and private directories are created with restrictive Unix permissions. The plan lifecycle log is pending. An interactive batch stores its full prompt with each folder run record. Apply diagnostics live in `logs/auto-tzim.log` beside `config.toml`, with one rotated sibling. Each file is capped at 1 MiB. The reader shows the last 30 days of events.
 
 An existing unsupported or unreadable schema marker stops readers and writers with exit `7`. A directory from an earlier development build can be read without a marker. The next successful plan publication or apply initializes it.
 

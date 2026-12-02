@@ -28,6 +28,16 @@
 | End-to-end CLI | every command, human and `--json`, the whole exit-code matrix including `6`/`7`/`8`/`130`/`143` and the precedence pairs, refusal paths, plan binding, crash recovery | seconds | every push, every platform |
 | Failure injection | kill between steps, full disk (simulated), read-only destination, lock contention, corrupt state file, truncated JSONL tail, corrupt config | seconds | every push |
 
+
+The CI test matrix runs [`test-real-tzim.py`](../scripts/test-real-tzim.py) with the upstream v0.16.1 archive. The script compares the archive digest with both the published `SHA256SUMS` and the value pinned in the script before extracting the executable. It checks T1–T6, T8 through non-interactive executions with a timeout, and T10. The auto-tzim smoke case checks read-only planning, two flag-only probes, staged apply paths, PNG shrinkage and byte preservation for an unsupported file. The upstream interrupt and baseline JPEG cases (T7 and T9) still need coverage.
+
+Run the same check locally after building the CLI:
+
+```sh
+cargo build --locked -p auto-tzim
+python3 scripts/test-real-tzim.py target/debug/auto-tzim
+```
+
 ## 3. The fake `tzim`
 
 A small program — a Rust helper binary in the workspace, built by `cargo`, not a script that needs an interpreter — with a

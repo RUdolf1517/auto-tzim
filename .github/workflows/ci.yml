@@ -73,7 +73,15 @@ jobs:
       - name: Check pinned upstream tzim
         run: |
           cargo build --locked -p auto-tzim
-          python3 scripts/test-real-tzim.py target/debug/auto-tzim
+          if [ "$RUNNER_OS" = Linux ]; then
+            if ! command -v strace >/dev/null; then
+              sudo apt-get update -qq
+              sudo apt-get install -y --no-install-recommends strace
+            fi
+            python3 scripts/test-real-tzim.py target/debug/auto-tzim --offline
+          else
+            python3 scripts/test-real-tzim.py target/debug/auto-tzim
+          fi
       - name: FIFO no-read and large-directory evidence
         shell: bash
         timeout-minutes: 2

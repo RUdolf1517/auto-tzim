@@ -14,6 +14,7 @@ import shlex
 import signal
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import termios
@@ -42,8 +43,10 @@ def asset(directory, cache):
 
     archive = directory / name
     archive.write_bytes(fetch(name))
+    sums = fetch("SHA256SUMS")
+    (directory / "SHA256SUMS").write_bytes(sums)
     published = dict((item.removeprefix("./"), checksum) for checksum, item in
-                     (line.split() for line in fetch("SHA256SUMS").decode().splitlines() if line.strip()))
+                     (line.split() for line in sums.decode().splitlines() if line.strip()))
     assert hashlib.sha256(archive.read_bytes()).hexdigest() == published[name] == expected, name
 
     binary = directory / "tzim-real"
@@ -237,6 +240,19 @@ def exercise(directory, binary, auto):
     wrapper.chmod(0o700)
     (state / "config.toml").write_text(f"schema = 1\n[installation]\ntzim_path = {json.dumps(str(wrapper))}\n")
     env = {**os.environ, "AUTO_TZIM_HOME": str(state)}
+    before_commands = snapshot(targets)
+    for args in (
+        ("--version",), ("--help",), ("doctor", "--json"), ("config", "validate", "--json"),
+        ("folder", "add", targets, "--name", "fixture"), ("folder", "list"),
+        ("folder", "show", "fixture"), ("folder", "edit", "fixture", "--no-recursive"),
+        ("folder", "disable", "fixture"), ("folder", "enable", "fixture"),
+        ("folder", "remove", "fixture"), ("pause",), ("status", "--json"), ("resume",),
+        ("logs", "--json"),
+    ):
+        execute(auto, *args, env=env)
+    execute(auto, "update-check", env=env, code=2)
+    assert snapshot(targets) == before_commands
+    calls.write_text("")
     old = time.time() - 120
     for path in (image, text):
         os.utime(path, (old, old))
@@ -322,14 +338,54 @@ def exercise(directory, binary, auto):
     assert "\x1b" not in machine and len(json.loads(machine)["rows"]) >= 1
 
 
+def exercise_offline(directory, auto):
+    uid, gid = os.getuid(), os.getgid()
+    assert uid != 0, "offline acceptance must run the CLI as an unprivileged user"
+    original_namespace = os.readlink("/proc/self/ns/net")
+    trace = directory / "network.trace"
+    command = [
+        "sudo", "-n", "unshare", "--net", "--",
+        "setpriv", "--reuid", str(uid), "--regid", str(gid), "--clear-groups", "--no-new-privs",
+        "strace", "-f", "-qq", "-e", "trace=%network", "-e", "signal=none",
+        "-o", str(trace), "--", sys.executable,
+    ]
+    # This process handles the socket error and exits successfully. The trace must still catch it.
+    control = """
+import errno, os, socket, sys
+assert os.readlink("/proc/self/ns/net") != sys.argv[1]
+assert os.geteuid() == int(sys.argv[2]) != 0
+with socket.socket() as sock:
+    sock.settimeout(2)
+    assert sock.connect_ex(("192.0.2.1", 443)) == errno.ENETUNREACH
+"""
+    subprocess.run([*command, "-c", control, original_namespace, str(uid)], check=True, timeout=15)
+    evidence = trace.read_text()
+    assert "socket(" in evidence and "connect(" in evidence, evidence
+    print("Network trace detected the handled connect failure in a separate namespace", flush=True)
+
+    subprocess.run([*command, str(Path(__file__).resolve()), str(auto),
+                    "--asset-dir", str(directory)], check=True, timeout=120)
+    evidence = trace.read_text().strip()
+    assert not evidence, f"Unexpected network syscalls:\n{evidence[:4000]}"
+    print("No network syscalls in the CLI acceptance run or its children", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("auto_tzim", type=Path)
     parser.add_argument("--asset-dir", type=Path, help="directory containing the release archive and SHA256SUMS")
+    parser.add_argument("--offline", action="store_true", help="trace the Linux test suite in a network namespace")
     options = parser.parse_args()
+    if options.offline and platform.system() != "Linux":
+        parser.error("--offline requires Linux")
     with tempfile.TemporaryDirectory(prefix="auto-tzim-at08-") as temp:
         directory = Path(temp).resolve()
-        exercise(directory, asset(directory, options.asset_dir), options.auto_tzim.resolve())
+        binary = asset(directory, options.asset_dir)
+        auto = options.auto_tzim.resolve()
+        if options.offline:
+            exercise_offline(directory, auto)
+        else:
+            exercise(directory, binary, auto)
 
 
 if __name__ == "__main__":

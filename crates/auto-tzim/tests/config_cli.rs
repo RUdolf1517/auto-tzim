@@ -3031,6 +3031,34 @@ fn apply_retains_selected_plan_and_prunes_only_expired_application_records() {
     assert!(plan_file.is_file());
     age(&old_run.join("run.json"));
 
+    let config = fs::read_to_string(s.config()).unwrap();
+    let retention = |days| {
+        fs::write(
+            s.config(),
+            format!("{config}\nstate_retention_days = {days}\n"),
+        )
+        .unwrap()
+    };
+    retention(-1);
+    let invalid = s.run(&["config", "validate"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("state_retention_days"));
+
+    retention(0);
+    run(&["run", root, "--auto", "--json"]);
+    assert!(plan_file.is_file());
+    assert!(old_run.is_dir());
+
+    retention(1);
+    let shortly_old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    for path in [&plan_file, &old_run.join("run.json")] {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(shortly_old)
+            .unwrap();
+    }
     let recent = run(&["run", root, "--auto", "--json"]);
     let kept = id(&recent, "run_id");
     let recent_plan = state

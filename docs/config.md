@@ -40,6 +40,7 @@ example: `unknown field "folder[0].recurse": did you mean "recursive"?`.
 | `mode` | enum | `confirm` | `confirm` \| `auto` (D-29). `confirm` shows a proposal and installs only on approval; `auto` installs without asking. `--auto` / `--mode` on the command line overrides it per run. The **default** value is `confirm` — destruction by default is not a convenience — but an explicit `mode = "auto"` in the file is valid: the user said so ([D-54](manager/DECISIONS.md)) |
 | `update_policy` | enum | `notify` | reserved: the key is accepted and has no effect in v0.1, because there is no `update-check` command (D-28). `scheduled` is rejected with a message saying so |
 | `allowed_major_versions` | array of integers | `[0]` | reserved with `update_policy` and used only once `update-check` exists in v0.2 (D-28); the key is accepted and validated now so a config file does not have to change later |
+| `state_retention_days` | integer | `90` | Age at which an approved apply can prune saved plans and finalized history. Set to `0` to keep these records indefinitely. Recovery records that are still needed are kept. |
 
 ## 4. `[[folder]]`
 

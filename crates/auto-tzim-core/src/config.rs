@@ -21,6 +21,7 @@ pub struct Installation {
     pub mode: String,
     pub update_policy: String,
     pub allowed_major_versions: Vec<u32>,
+    pub state_retention_days: u32,
 }
 
 impl Default for Installation {
@@ -30,6 +31,7 @@ impl Default for Installation {
             mode: "confirm".into(),
             update_policy: "notify".into(),
             allowed_major_versions: vec![0],
+            state_retention_days: 90,
         }
     }
 }
@@ -185,6 +187,7 @@ pub fn validate_document(input: &str) -> Vec<String> {
                     "mode",
                     "update_policy",
                     "allowed_major_versions",
+                    "state_retention_days",
                 ],
                 &mut errors,
             );
@@ -211,6 +214,14 @@ pub fn validate_document(input: &str) -> Vec<String> {
                 if table.get(key).is_some_and(|v| !v.is_str()) {
                     errors.push(format!("installation.{key}: expected string"));
                 }
+            }
+            if table.get("state_retention_days").is_some_and(|value| {
+                value
+                    .as_integer()
+                    .and_then(|days| u32::try_from(days).ok())
+                    .is_none()
+            }) {
+                errors.push("installation.state_retention_days: expected a nonnegative integer (0–4294967295)".into());
             }
             if table.get("allowed_major_versions").is_some_and(|v| {
                 v.as_array().is_none_or(|a| {

@@ -25,6 +25,7 @@ pub struct RunMetadata<'a> {
     pub batch_id: Option<&'a str>,
     pub config_hash: &'a str,
     pub cooldown_hours: u32,
+    pub state_retention_days: u32,
     pub proposal: Option<&'a str>,
 }
 
@@ -219,15 +220,18 @@ fn current_timestamp() -> io::Result<String> {
     Ok(timestamp(elapsed.as_secs(), elapsed.subsec_nanos()))
 }
 
-pub(crate) fn record_expired(metadata: &fs::Metadata, now: SystemTime) -> io::Result<bool> {
-    const RETENTION: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+pub(crate) fn record_expired(
+    metadata: &fs::Metadata,
+    now: SystemTime,
+    retention: Duration,
+) -> io::Result<bool> {
     Ok(now
         .duration_since(metadata.modified()?)
-        .is_ok_and(|age| age >= RETENTION))
+        .is_ok_and(|age| age >= retention))
 }
 
 /// Clear only finalized runs that no longer have a saved plan or staged data.
-pub(crate) fn prune_expired(state: &Path, now: SystemTime) -> io::Result<()> {
+pub(crate) fn prune_expired(state: &Path, now: SystemTime, retention: Duration) -> io::Result<()> {
     let runs = state.join("runs");
     for entry in fs::read_dir(&runs)? {
         let entry = entry?;
@@ -246,7 +250,7 @@ pub(crate) fn prune_expired(state: &Path, now: SystemTime) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        if !record_expired(&meta, now)? {
+        if !record_expired(&meta, now, retention)? {
             continue;
         }
         let record = crate::json::parse(&read_record(&path)?).map_err(io::Error::other)?;

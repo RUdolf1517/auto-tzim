@@ -557,6 +557,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                     quiet: options.quiet,
                     plan_id,
                     cooldown_hours,
+                    state_retention_days: settings.installation.state_retention_days,
                     total,
                 },
             );
@@ -1016,6 +1017,7 @@ struct ApplyOptions<'a> {
     quiet: bool,
     plan_id: Option<&'a str>,
     cooldown_hours: u32,
+    state_retention_days: u32,
     total: usize,
 }
 
@@ -1033,6 +1035,7 @@ fn apply_folders(
         quiet,
         plan_id,
         cooldown_hours,
+        state_retention_days,
         total,
     } = options;
     use auto_tzim_core::{apply, history, planner};
@@ -1090,6 +1093,7 @@ fn apply_folders(
             batch_id: batch_id.as_deref(),
             config_hash,
             cooldown_hours,
+            state_retention_days,
             proposal: proposal.as_deref(),
         };
         let outcome = apply::apply_plan(

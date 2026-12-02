@@ -187,6 +187,7 @@ printf '%s\n' '{"type":"file","status":"optimized","reason_code":null,"note":nul
             batch_id: None,
             config_hash: "test-config",
             cooldown_hours: 24,
+            state_retention_days: 90,
             proposal: None,
         };
         let declined = apply_plan(
@@ -427,9 +428,12 @@ pub fn apply_plan(
         Vec::new()
     } else {
         let recovered = crate::history::recover_runs(&state)?;
-        let now = std::time::SystemTime::now();
-        crate::planner::prune_expired(&state.join("plans"), &plan.id, now)?;
-        crate::history::prune_expired(&state, now)?;
+        if metadata.state_retention_days != 0 {
+            let now = std::time::SystemTime::now();
+            let retention = Duration::from_secs(u64::from(metadata.state_retention_days) * 86_400);
+            crate::planner::prune_expired(&state.join("plans"), &plan.id, now, retention)?;
+            crate::history::prune_expired(&state, now, retention)?;
+        }
         recovered
     };
     let id = crate::planner::plan_id()?;

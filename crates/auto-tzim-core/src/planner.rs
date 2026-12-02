@@ -511,6 +511,7 @@ pub(crate) fn prune_expired(
     plans: &std::path::Path,
     keep: &str,
     now: std::time::SystemTime,
+    retention: std::time::Duration,
 ) -> std::io::Result<()> {
     use std::fs;
     if !plans.try_exists()? {
@@ -528,7 +529,7 @@ pub(crate) fn prune_expired(
             || !valid_id(id)
             || path.extension().and_then(std::ffi::OsStr::to_str) != Some("json")
             || !entry.file_type()?.is_file()
-            || !crate::history::record_expired(&entry.metadata()?, now)?
+            || !crate::history::record_expired(&entry.metadata()?, now, retention)?
         {
             continue;
         }

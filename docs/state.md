@@ -229,9 +229,9 @@ whole file.
 
 | Artefact | Default retention | Configurable |
 | --- | --- | --- |
-| `runs/<run_id>/` | 90 days after finalization | configuration pending |
+| `runs/<run_id>/` | 90 days after finalization | `installation.state_retention_days` |
 | `logs/` | 30 days and a size cap | yes |
-| `plans/` | 90 days | configuration and early expiry on supersession pending |
+| `plans/` | 90 days | `installation.state_retention_days`. Early expiry on supersession is pending |
 | `eligibility.jsonl` | compacted at a documented size, entries expire with the cache rules | yes |
 
 An approved apply prunes expired plans and finalized history under the run lock, after recovery. The selected plan, any run that still has a plan or staging directory, and any run directory with unknown contents are kept. Scan and declined proposals do not prune records.

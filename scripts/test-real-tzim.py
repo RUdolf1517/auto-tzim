@@ -1,12 +1,14 @@
 """Exercise auto-tzim against a checksum-pinned upstream release artifact."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import shlex
+import signal
 import struct
 import subprocess
 import tarfile
@@ -51,14 +53,32 @@ def asset(directory, cache):
     return binary
 
 
-def png_fixture():
+def png_fixture(side=256):
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
-    side = 256
     pixels = (b"\x00" + b"\x18\x38\x58" * side) * side
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(pixels, 0)) + chunk(b"IEND", b""))
+
+
+# 16x16 baseline JPEG generated from the solid PNG fixture.
+BASELINE_JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAA"
+    "A6ABAAMAAAABAAEAAKACAAQAAAABAAAAEKADAAQAAAABAAAAEAAAAAD/7QA4UGhvdG9zaG9wIDMu"
+    "MAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAEAAQAwEiAAIR"
+    "AQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAAB"
+    "fQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5"
+    "OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeo"
+    "qaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMB"
+    "AQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYS"
+    "QVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNU"
+    "VVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5"
+    "usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMF"
+    "BgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgIC"
+    "BAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+    "EBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A/Meiiiv1Q/Mz/9k="
+)
 
 
 def execute(binary, *args, env=None, code=0):
@@ -70,6 +90,28 @@ def execute(binary, *args, env=None, code=0):
 
 def records(output):
     return [json.loads(line) for line in output.splitlines()]
+
+
+def check_interrupt(directory, binary):
+    image = directory / "interrupt.png"
+    original = png_fixture(4096)
+    image.write_bytes(original)
+    with subprocess.Popen([binary, "-n", "--json", image], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+        try:
+            # This larger fixture keeps the optimizer busy after process startup.
+            time.sleep(0.15)
+            assert child.poll() is None, "interrupt fixture finished before SIGINT"
+            child.send_signal(signal.SIGINT)
+            stdout, stderr = child.communicate(timeout=10)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.communicate()
+    # subprocess reports signal deaths as negative signal numbers.
+    shell_status = 128 - child.returncode if child.returncode < 0 else child.returncode
+    assert shell_status in (130, 143), (child.returncode, stdout, stderr)
+    assert image.read_bytes() == original
 
 
 def exercise(directory, binary, auto):
@@ -102,6 +144,18 @@ def exercise(directory, binary, auto):
     row, _ = records(execute(binary, "--json", symlink))
     assert row["status"] == "skipped" and symlink.is_symlink() and image.read_bytes() == original, row
 
+    check_interrupt(directory, binary)
+
+    jpeg = directory / "baseline.jpg"
+    jpeg.write_bytes(BASELINE_JPEG)
+    row, summary = records(execute(binary, "--json", "--formats", "jpeg", jpeg))
+    assert row["status"] in ("optimized", "already_optimal") and row["format"] == "jpeg", row
+    assert summary["schema"] == 2 and jpeg.read_bytes().startswith(b"\xff\xd8"), summary
+    if row["status"] == "already_optimal":
+        assert jpeg.read_bytes() == BASELINE_JPEG
+    else:
+        assert jpeg.stat().st_size < len(BASELINE_JPEG)
+
     state = directory / "state-home"
     state.mkdir()
     calls = directory / "calls"
@@ -117,6 +171,12 @@ def exercise(directory, binary, auto):
 
     plan = records(execute(auto, "scan", targets, "--json", env=env))[-1]
     assert plan["type"] == "plan" and plan["candidates"] == 2, plan
+    assert calls.read_text().splitlines() == ["--version", "--capabilities"]
+    assert image.read_bytes() == original and text.read_bytes() == unsupported
+
+    calls.write_text("")
+    dry_run = records(execute(auto, targets, "--dry-run", "--json", env=env))[-1]
+    assert dry_run["plan_hash"] == plan["plan_hash"], dry_run
     assert calls.read_text().splitlines() == ["--version", "--capabilities"]
     assert image.read_bytes() == original and text.read_bytes() == unsupported
 

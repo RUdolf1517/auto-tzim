@@ -17,7 +17,7 @@ could arrive through the environment — which is the property this page is buil
 | --- | --- |
 | `clap` | Typed command-line parsing and generated help |
 | `serde` and `toml` | Config decoding, validation and output |
-| `signal-hook` | Listen for SIGINT and SIGTERM during apply. The C feature is disabled. |
+| `signal-hook` | Record SIGINT and SIGTERM during apply through an atomic flag. The iterator feature is disabled. |
 
 JSON parsing and SHA-256 are implemented in the core crate. Runtime utilities are invoked directly by absolute path for free-space checks and signal delivery. See `Cargo.lock` and `deny.toml` for the resolved versions and allowlist.
 

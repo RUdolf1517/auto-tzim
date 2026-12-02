@@ -28,6 +28,7 @@ ASSETS = {
     ("Darwin", "x86_64"): ("x86_64-apple-darwin", "6a4d92cafbc2e263a31a62a4160670333dfdb2840c5ae5dd7e89d9edc39e4b42"),
     ("Darwin", "arm64"): ("aarch64-apple-darwin", "5cdfd2e7c80d54fe0005013f4883e9c7853cad069fa9ba72d50e5d69d0d7e280"),
     ("Linux", "x86_64"): ("x86_64-unknown-linux-musl", "fbfcffba21cf2537d1827ddae1339035e2145000afa878b7cdec8cbeeffd9d59"),
+    ("Linux", "aarch64"): ("aarch64-unknown-linux-musl", "228e0e59f3de74404d63a4374fb0b704841b793f20801d40af45dc99cab560eb"),
 }
 
 

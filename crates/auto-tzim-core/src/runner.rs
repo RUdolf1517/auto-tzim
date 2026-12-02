@@ -158,16 +158,37 @@ pub enum Interrupt {
 }
 
 #[derive(Default)]
-pub struct Cancellation(std::sync::atomic::AtomicU8);
+pub struct Cancellation {
+    requested: std::sync::atomic::AtomicU8,
+    signal_flag: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
+}
 
 impl Cancellation {
+    /// Read exit codes written by the caller's signal handler when polling for cancellation.
+    pub fn with_signal_flag(flag: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        Self {
+            signal_flag: Some(flag),
+            ..Self::default()
+        }
+    }
+
     pub fn request(&self, signal: Interrupt) {
         use std::sync::atomic::Ordering::Relaxed;
-        let _ = self.0.compare_exchange(0, signal as u8, Relaxed, Relaxed);
+        let _ = self
+            .requested
+            .compare_exchange(0, signal as u8, Relaxed, Relaxed);
     }
 
     pub fn requested(&self) -> Option<Interrupt> {
-        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(flag) = &self.signal_flag {
+            match flag.load(Relaxed) {
+                130 => self.request(Interrupt::Int),
+                143 => self.request(Interrupt::Term),
+                _ => {}
+            }
+        }
+        match self.requested.load(Relaxed) {
             130 => Some(Interrupt::Int),
             143 => Some(Interrupt::Term),
             _ => None,

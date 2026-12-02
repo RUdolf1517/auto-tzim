@@ -585,6 +585,30 @@ pub fn validate_environment(config: &Config) -> Vec<String> {
     errors
 }
 
+/// Validate profile options shared by saved profiles and one-shot runs.
+pub fn profile_option_errors(folder: &Folder, label: &str) -> Vec<String> {
+    let mut errors = Vec::new();
+    let name = &folder.name;
+    if name.trim() != name
+        || name.is_empty()
+        || name.chars().count() > 120
+        || name.chars().any(char::is_control)
+    {
+        errors.push(format!(
+            "{label}.name: expected 1–120 characters without control or surrounding spaces"
+        ));
+    }
+    if folder.exclude_globs.iter().any(String::is_empty) {
+        errors.push(format!("{label}.exclude_globs: empty pattern"));
+    }
+    for format in &folder.formats {
+        if !["png", "gzip", "zip", "ico", "jpeg", "tiff", "zlib"].contains(&format.as_str()) {
+            errors.push(format!("{label}.formats: unsupported format {format}"));
+        }
+    }
+    errors
+}
+
 /// Validate all values that have been decoded into the schema.
 pub fn validate_config(config: &Config) -> Vec<String> {
     let mut errors = Vec::new();
@@ -605,15 +629,6 @@ pub fn validate_config(config: &Config) -> Vec<String> {
     for (index, folder) in config.folder.iter().enumerate() {
         let label = format!("folder[{index}]");
         let name = &folder.name;
-        if name.trim() != name
-            || name.is_empty()
-            || name.chars().count() > 120
-            || name.chars().any(char::is_control)
-        {
-            errors.push(format!(
-                "{label}.name: expected 1–120 characters without control or surrounding spaces"
-            ));
-        }
         for previous in &config.folder[..index] {
             if previous.name.to_lowercase() == name.to_lowercase() {
                 errors.push(format!("{label}.name: duplicate_name"));
@@ -650,14 +665,7 @@ pub fn validate_config(config: &Config) -> Vec<String> {
         if !(1..=21_600).contains(&folder.timeout_seconds) {
             errors.push(format!("{label}.timeout_seconds: expected 1–21600"));
         }
-        if folder.exclude_globs.iter().any(String::is_empty) {
-            errors.push(format!("{label}.exclude_globs: empty pattern"));
-        }
-        for format in &folder.formats {
-            if !["png", "gzip", "zip", "ico", "jpeg", "tiff", "zlib"].contains(&format.as_str()) {
-                errors.push(format!("{label}.formats: unsupported format {format}"));
-            }
-        }
+        errors.extend(profile_option_errors(folder, &label));
     }
     errors
 }
@@ -887,6 +895,27 @@ pub(crate) fn create_private_directory(path: &std::path::Path) -> Result<(), Con
         Err(error) => return Err(error.into()),
     }
     Ok(())
+}
+
+/// Serialize a saved folder profile for machine-readable CLI output.
+pub fn folder_json(folder: &Folder) -> String {
+    use crate::planner::json_string;
+
+    let list = |items: &[String]| {
+        items
+            .iter()
+            .map(|item| json_string(item))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    format!(
+        "{{\"name\":{},\"root\":{},\"enabled\":{},\"recursive\":{},\"include_hidden\":{},\"cross_filesystems\":{},\"follow_symlinks\":{},\"allow_hard_links\":{},\"allow_cloud_sync\":{},\"formats\":[{}],\"transforms\":[{}],\"exclude_globs\":[{}],\"min_file_age_seconds\":{},\"jobs\":{},\"min_free_bytes\":{},\"timeout_seconds\":{}}}",
+        json_string(&folder.name), json_string(&folder.root.to_string_lossy()), folder.enabled,
+        folder.recursive, folder.include_hidden, folder.cross_filesystems, folder.follow_symlinks,
+        folder.allow_hard_links, folder.allow_cloud_sync, list(&folder.formats), list(&folder.transforms),
+        list(&folder.exclude_globs), folder.min_file_age_seconds, folder.jobs, folder.min_free_bytes,
+        folder.timeout_seconds,
+    )
 }
 
 /// Serialize one folder profile for display.

@@ -269,9 +269,9 @@ pub fn matches_file(plan: &Plan, path: &std::path::Path, id: &str) -> std::io::R
     // their syntax and the document end without materializing the whole array.
     let mut next = [0];
     input.read_exact(&mut next)?;
-    if next != [b']'] {
+    if next[0] != b']' {
         loop {
-            if next != [b'{'] {
+            if next[0] != b'{' {
                 return Ok(false);
             }
             bytes.clear();
@@ -286,11 +286,11 @@ pub fn matches_file(plan: &Plan, path: &std::path::Path, id: &str) -> std::io::R
                 }
                 if escaped {
                     escaped = false;
-                } else if quoted && next == [b'\\'] {
+                } else if quoted && next[0] == b'\\' {
                     escaped = true;
-                } else if next == [b'"'] {
+                } else if next[0] == b'"' {
                     quoted = !quoted;
-                } else if !quoted && next == [b'}'] {
+                } else if !quoted && next[0] == b'}' {
                     break;
                 }
             }

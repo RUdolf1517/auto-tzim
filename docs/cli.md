@@ -1,6 +1,6 @@
 # Command-line interface
 
-> **Implementation status.** This page defines the v0.1 CLI contract. The development branch supports path-first apply, `scan`, `run`, `doctor`, `status`, `history`, `pause`, `resume`, `config validate` and folder management. The separate `logs` command, folder JSON output, per-run profile overrides and the full exit-precedence matrix are pending. Use `--help` for the arguments accepted by your build.
+> **Implementation status.** This page defines the v0.1 CLI contract. The development branch supports path-first apply, `scan`, `run`, `doctor`, `status`, `history`, `pause`, `resume`, `config validate` and folder management. The separate `logs` command and the full exit-precedence matrix are pending. Use `--help` for the arguments accepted by your build.
 > Related: [config](config.md) · [safety](safety.md) · [state](state.md) · [conflicts between the two specifications](spec/CONFLICTS.md)
 
 ```text
@@ -36,7 +36,7 @@ subcommand; otherwise it is a path, and it must be a directory that exists (anyt
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--auto` | off | `auto` mode ([D-29](manager/DECISIONS.md), [D-48](manager/DECISIONS.md)): the plan is **not shown** and nothing is asked. Without it the run is `confirm`: the plan is shown and one answer is required |
+| `--auto` | follows `installation.mode` when no mode flag is given | `auto` mode ([D-29](manager/DECISIONS.md), [D-48](manager/DECISIONS.md)): the plan is **not shown** and nothing is asked. Without it the run is `confirm`: the plan is shown and one answer is required |
 | `--time <HOURS>` | `0` — every invocation may compress | the **cooldown** ([D-47](manager/DECISIONS.md)): compress this folder at most once in this many hours. `0` disables it. Integer, 0–100 000 |
 | `--force` | off | ignore the cooldown for this run; the cooldown is then restarted from now |
 | `--dry-run` | off | plan only. This is **our** flag; `tzim --dry-run` stays forbidden (D-04) |
@@ -177,6 +177,8 @@ opaque id to copy out of a file ([D-43](manager/DECISIONS.md)). `edit` also take
 refuses a name another folder already holds. `show` prints the profile plus its last run and counts. `edit` validates
 the whole result before writing, so a rejected edit leaves the file byte-identical. `remove` deletes the profile and its cached eligibility records — never a user file
 — and prints what was removed.
+
+Every `folder` subcommand accepts `--json`. A successful result contains a `folders` array with the affected or listed profiles. `folder show --json` also includes `last_run`, or `null` if the canonical root has no recorded run.
 
 ### 2.5 `scan [PATH… | --folder NAME]…` — the read-only candidate plan
 

@@ -2464,6 +2464,7 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
         );
         let competing = s.run(&[root, "--auto"]);
         assert_eq!(competing.status.code(), Some(8));
+        assert_eq!(s.run(&[root, "--mode", "confirm"]).status.code(), Some(8));
         let sent = Command::new("/bin/kill")
             .args([signal, &child.id().to_string()])
             .status()
@@ -2621,4 +2622,141 @@ fn doctor_and_config_validate_emit_single_json_results() {
     assert_eq!(invalid.status.code(), Some(2));
     assert!(invalid.stdout.is_empty());
     assert!(!invalid.stderr.is_empty());
+}
+
+#[test]
+fn folder_commands_emit_json_profiles() {
+    use auto_tzim_core::json::{self, Value};
+
+    let s = Sandbox::new();
+    let root = s.folder("json-folder");
+    let result = |args: &[&str], action: &str| {
+        let output = s.run(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let record = json::parse(&output.stdout).unwrap();
+        assert_eq!(record.integer("schema").unwrap(), 1);
+        assert_eq!(
+            record.member("command").unwrap(),
+            &Value::String(format!("folder {action}"))
+        );
+        record
+    };
+    result(&["folder", "add", root.to_str().unwrap(), "--json"], "add");
+    result(&["folder", "--json", "list"], "list");
+    let show = result(&["folder", "show", "json-folder", "--json"], "show");
+    assert_eq!(show.member("last_run").unwrap(), &Value::Null);
+    result(
+        &[
+            "folder",
+            "edit",
+            "json-folder",
+            "--name",
+            "renamed",
+            "--json",
+        ],
+        "edit",
+    );
+    let disabled = result(&["folder", "disable", "renamed", "--json"], "disable");
+    let Value::Array(folders) = disabled.member("folders").unwrap() else {
+        panic!("expected profiles");
+    };
+    assert_eq!(folders[0].member("enabled").unwrap(), &Value::Bool(false));
+    result(&["folder", "enable", "renamed", "--json"], "enable");
+    result(&["folder", "remove", "renamed", "--json"], "remove");
+    let empty = result(&["folder", "list", "--json"], "list");
+    assert_eq!(empty.member("folders").unwrap(), &Value::Array(Vec::new()));
+}
+
+#[test]
+fn run_overrides_are_ephemeral_and_explicit_mode_wins() {
+    use auto_tzim_core::json::{self, Value};
+    use std::time::Duration;
+
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let path = s.folder("run-options");
+    for name in ["keep.png", "exclude.png", "other.jpg"] {
+        let file = path.join(name);
+        fs::write(&file, b"example").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+    }
+    let root = path.to_str().unwrap();
+    let before = fs::read(s.config()).unwrap();
+    let output = s.run(&[
+        root,
+        "--dry-run",
+        "--json",
+        "--name",
+        "custom",
+        "--formats",
+        "png",
+        "--exclude",
+        "exclude.png",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let rows: Vec<_> = output
+        .stdout
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| json::parse(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].member("relative_path").unwrap(),
+        &Value::String("keep.png".into())
+    );
+    assert_eq!(
+        rows[1].member("folder").unwrap(),
+        &Value::String("custom".into())
+    );
+    assert_eq!(fs::read(s.config()).unwrap(), before);
+    assert_eq!(
+        s.run(&[root, "--dry-run", "--formats", "bogus"])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    let empty = s.folder("empty");
+    let root = empty.to_str().unwrap();
+    let mut config = before;
+    config.extend_from_slice(b"\nmode = \"auto\"\n");
+    fs::write(s.config(), config).unwrap();
+    assert!(s.run(&[root]).status.success());
+    assert_eq!(s.run(&[root, "--mode", "confirm"]).status.code(), Some(6));
+}
+
+#[test]
+fn doctor_resolves_default_tzim_on_path() {
+    let s = Sandbox::new();
+    let path = s.folder("bin");
+    let fake = s.fake_tzim();
+    std::os::unix::fs::symlink(fake, path.join("tzim")).unwrap();
+    let output = s.run_scenario(&["doctor", "--json"], &[("PATH", path.to_str().unwrap())]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let record = auto_tzim_core::json::parse(&output.stdout).unwrap();
+    let identity = record.member("tzim").unwrap();
+    assert_eq!(identity.integer("result_schema").unwrap(), 2);
+
+    let empty = s.folder("empty-bin");
+    let missing = s.run_scenario(&["doctor"], &[("PATH", empty.to_str().unwrap())]);
+    assert_eq!(missing.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("tzim not found on PATH"));
 }

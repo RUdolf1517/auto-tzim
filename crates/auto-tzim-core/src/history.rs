@@ -660,8 +660,12 @@ pub struct StatusRecords {
     pub pending_plans: Vec<crate::json::Value>,
 }
 
-/// Return the latest run and unused plan records for each canonical root.
-pub fn status_records(state: &Path) -> io::Result<StatusRecords> {
+struct RunIndex {
+    latest: BTreeMap<String, (String, String, crate::json::Value)>,
+    used: std::collections::BTreeSet<String>,
+}
+
+fn index_runs(state: &Path) -> io::Result<RunIndex> {
     use crate::json;
     let runs = match fs::read_dir(state.join("runs")) {
         Ok(runs) => Some(runs),
@@ -694,6 +698,22 @@ pub fn status_records(state: &Path) -> io::Result<StatusRecords> {
             latest.insert(root, (started, id, record));
         }
     }
+    Ok(RunIndex { latest, used })
+}
+
+/// Return the latest run for a saved folder's canonical root.
+pub fn latest_run(state: &Path, root: &Path) -> io::Result<Option<crate::json::Value>> {
+    let key = base64(root.as_os_str().as_bytes());
+    Ok(index_runs(state)?
+        .latest
+        .remove(&key)
+        .map(|(_, _, record)| record))
+}
+
+/// Return the latest run and unused plan records for each canonical root.
+pub fn status_records(state: &Path) -> io::Result<StatusRecords> {
+    use crate::json;
+    let RunIndex { latest, used } = index_runs(state)?;
     let last_runs = latest.into_values().map(|(_, _, record)| record).collect();
     let plans = match fs::read_dir(state.join("plans")) {
         Ok(plans) => Some(plans),

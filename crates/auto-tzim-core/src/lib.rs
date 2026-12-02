@@ -18,10 +18,10 @@ pub mod json;
 pub mod runner;
 pub mod staging;
 
-pub mod install;
 pub mod apply;
-pub mod history;
 pub mod cooldown;
+pub mod history;
+pub mod install;
 
 mod eligibility;
 pub mod pause;

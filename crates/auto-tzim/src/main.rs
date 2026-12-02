@@ -73,6 +73,8 @@ enum Command {
     },
     /// Manage saved folder profiles.
     Folder {
+        #[arg(long, global = true)]
+        json: bool,
         #[command(subcommand)]
         command: FolderCommand,
     },
@@ -92,6 +94,12 @@ struct FolderInputs {
     recursive: bool,
     #[arg(long)]
     dry_run: bool,
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    formats: Option<String>,
+    #[arg(long)]
+    exclude: Vec<String>,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -167,6 +175,14 @@ fn folder_index(config: &Config, name: &str) -> Result<usize, ConfigError> {
         .ok_or_else(|| invalid(format!("folder not found: {name}")))
 }
 
+fn parse_formats(formats: &str) -> Vec<String> {
+    if formats.is_empty() {
+        Vec::new()
+    } else {
+        formats.split(',').map(str::to_owned).collect()
+    }
+}
+
 fn apply_options(folder: &mut Folder, options: &ProfileOptions) {
     if let Some(name) = &options.name {
         folder.name.clone_from(name);
@@ -177,11 +193,7 @@ fn apply_options(folder: &mut Folder, options: &ProfileOptions) {
         folder.recursive = false;
     }
     if let Some(formats) = &options.formats {
-        folder.formats = if formats.is_empty() {
-            Vec::new()
-        } else {
-            formats.split(',').map(str::to_owned).collect()
-        };
+        folder.formats = parse_formats(formats);
     }
     folder.exclude_globs.extend(options.exclude.iter().cloned());
     if options.allow_cloud_sync {
@@ -222,7 +234,27 @@ fn scan_inputs(matches: &clap::ArgMatches) -> Vec<RootInput> {
 }
 
 fn inspect_binary(settings: &Config) -> Result<auto_tzim_core::adapter::Identity, ConfigError> {
-    auto_tzim_core::adapter::inspect(std::path::Path::new(&settings.installation.tzim_path))
+    use std::os::unix::fs::PermissionsExt;
+
+    let configured = &settings.installation.tzim_path;
+    let path = if configured.is_empty() {
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&search)
+            .map(|dir| dir.join("tzim"))
+            .find(|candidate| {
+                std::fs::metadata(candidate).is_ok_and(|metadata| {
+                    metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+                })
+            })
+            .ok_or_else(|| {
+                ConfigError::IncompatibleTzim("incompatible_tzim: tzim not found on PATH".into())
+            })?
+    } else {
+        PathBuf::from(configured)
+    };
+    let path = std::path::absolute(path)
+        .map_err(|error| ConfigError::IncompatibleTzim(format!("incompatible_tzim: {error}")))?;
+    auto_tzim_core::adapter::inspect(&path)
         .map_err(|error| ConfigError::IncompatibleTzim(error.to_string()))
 }
 
@@ -309,7 +341,7 @@ fn inspect_state(state: &std::path::Path) -> Result<String, ConfigError> {
 
 fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
     let processing = match &cli.command {
-        Command::Scan(inputs) => Some(("scan", inputs, false, None, 0, false)),
+        Command::Scan(inputs) => Some(("scan", inputs, None, None, 0, false)),
         Command::Run {
             inputs,
             auto,
@@ -321,14 +353,14 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
         } => Some((
             "run",
             inputs,
-            *auto || matches!(mode, Some(RunMode::Auto)),
+            if *auto { Some(RunMode::Auto) } else { *mode },
             plan.as_deref(),
             *cooldown_hours,
             *force,
         )),
         _ => None,
     };
-    if let Some((command, options, auto, plan_id, cooldown_hours, force)) = processing {
+    if let Some((command, options, mode, plan_id, cooldown_hours, force)) = processing {
         let apply = command == "run" && !options.dry_run;
         let matches = matches
             .subcommand_matches(command)
@@ -346,32 +378,49 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
         let profiles =
             batch::resolve_inputs(inputs, &settings, override_recursive).map_err(invalid)?;
         let mut profiles = batch::preflight(profiles).map_err(invalid)?;
+        if options.name.is_some() && profiles.len() != 1 {
+            return Err(invalid("--name requires a single folder"));
+        }
+        let formats = options.formats.as_deref().map(parse_formats);
+        if options.name.is_some() || formats.is_some() || !options.exclude.is_empty() {
+            for profile in &mut profiles {
+                if let Some(name) = &options.name {
+                    profile.name.clone_from(name);
+                }
+                if let Some(formats) = &formats {
+                    profile.formats.clone_from(formats);
+                }
+                profile
+                    .exclude_globs
+                    .extend(options.exclude.iter().cloned());
+                let errors = config::profile_option_errors(profile, "run profile");
+                if !errors.is_empty() {
+                    return Err(ConfigError::Invalid(errors));
+                }
+            }
+        }
         if plan_id.is_some() && (profiles.len() != 1 || !apply) {
             return Err(invalid("--plan requires an apply to one folder"));
         }
-        if apply && profiles.iter().any(|profile| !profile.enabled) {
-            return Err(ConfigError::TreeChanged("folder_disabled".into()));
-        }
-        let mode = if auto {
+        let mode = mode.unwrap_or(if settings.installation.mode == "auto" {
             RunMode::Auto
         } else {
             RunMode::Confirm
-        };
-        let _run_lock = if apply {
+        });
+        let _run_lock = apply
+            .then(auto_tzim_core::runner::acquire_run_lock)
+            .transpose()?;
+        if apply && profiles.iter().any(|profile| !profile.enabled) {
+            return Err(ConfigError::TreeChanged("folder_disabled".into()));
+        }
+        if apply && matches!(mode, RunMode::Confirm) {
             use std::io::IsTerminal;
-            if matches!(mode, RunMode::Confirm)
-                && (options.json
-                    || !std::io::stdin().is_terminal()
-                    || !std::io::stderr().is_terminal())
-            {
+            if options.json || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
                 return Err(ConfigError::TreeChanged(
                     "confirmation requires a terminal; use --auto for unattended runs".into(),
                 ));
             }
-            Some(auto_tzim_core::runner::acquire_run_lock()?)
-        } else {
-            None
-        };
+        }
         let state_home = config_path
             .parent()
             .ok_or_else(|| ConfigError::Internal("missing state directory".into()))?;
@@ -632,7 +681,8 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
         &cli.command,
         Command::Config { .. }
             | Command::Folder {
-                command: FolderCommand::List | FolderCommand::Show { .. }
+                command: FolderCommand::List | FolderCommand::Show { .. },
+                ..
             }
     );
     let lock = if mutating {
@@ -668,8 +718,11 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                 println!("configuration valid");
             }
         }
-        Command::Folder { command } => match command {
+        Command::Folder { command, json } => match command {
             FolderCommand::List => {
+                if json {
+                    return folder_result("list", &settings.folder, None);
+                }
                 for folder in &settings.folder {
                     println!(
                         "{}\t{}\t{}",
@@ -681,8 +734,19 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
             }
             FolderCommand::Show { name } => {
                 let i = folder_index(&settings, &name)?;
-                print!("{}", show(&settings.folder[i])?);
-                println!("last run and counts: not recorded yet");
+                let folder = &settings.folder[i];
+                let state = path.with_file_name("state");
+                let last = auto_tzim_core::history::latest_run(&state, &folder.root)
+                    .map_err(|error| ConfigError::Internal(format!("folder history: {error}")))?;
+                if json {
+                    return folder_result("show", std::slice::from_ref(folder), last.as_ref());
+                }
+                print!("{}", show(folder)?);
+                if let Some(run) = last {
+                    println!("last run: {}", auto_tzim_core::history::encode_value(&run));
+                } else {
+                    println!("no recorded runs");
+                }
             }
             FolderCommand::Add { paths, options } => {
                 if paths.len() > 1 && options.name.is_some() {
@@ -722,6 +786,9 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                         ConfigError::Internal("mutating command without config lock".into())
                     })?,
                 )?;
+                if json {
+                    return folder_result("add", &added, None);
+                }
                 for folder in &added {
                     println!("[[folder]]\n{}", show(folder)?);
                 }
@@ -743,6 +810,9 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                         ConfigError::Internal("mutating command without config lock".into())
                     })?,
                 )?;
+                if json {
+                    return folder_result("edit", std::slice::from_ref(&settings.folder[i]), None);
+                }
                 print!("{}", show(&settings.folder[i])?);
             }
             FolderCommand::Enable { name } => {
@@ -755,6 +825,13 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                         ConfigError::Internal("mutating command without config lock".into())
                     })?,
                 )?;
+                if json {
+                    return folder_result(
+                        "enable",
+                        std::slice::from_ref(&settings.folder[i]),
+                        None,
+                    );
+                }
                 println!("enabled {}", settings.folder[i].name);
             }
             FolderCommand::Disable { name } => {
@@ -767,6 +844,13 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                         ConfigError::Internal("mutating command without config lock".into())
                     })?,
                 )?;
+                if json {
+                    return folder_result(
+                        "disable",
+                        std::slice::from_ref(&settings.folder[i]),
+                        None,
+                    );
+                }
                 println!("disabled {}", settings.folder[i].name);
             }
             FolderCommand::Remove { name } => {
@@ -779,10 +863,39 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                         ConfigError::Internal("mutating command without config lock".into())
                     })?,
                 )?;
+                if json {
+                    return folder_result("remove", std::slice::from_ref(&removed), None);
+                }
                 println!("removed {}", removed.name);
             }
         },
     }
+    Ok(0)
+}
+
+fn folder_result(
+    action: &str,
+    folders: &[Folder],
+    last_run: Option<&auto_tzim_core::json::Value>,
+) -> Result<i32, ConfigError> {
+    use auto_tzim_core::{history::encode_value, planner::json_string};
+    let folders = folders
+        .iter()
+        .map(config::folder_json)
+        .collect::<Vec<_>>()
+        .join(",");
+    let last = if action == "show" {
+        format!(
+            ",\"last_run\":{}",
+            last_run.map(encode_value).unwrap_or_else(|| "null".into())
+        )
+    } else {
+        String::new()
+    };
+    println!(
+        "{{\"schema\":1,\"type\":\"result\",\"command\":{},\"folders\":[{folders}]{last}}}",
+        json_string(&format!("folder {action}"))
+    );
     Ok(0)
 }
 

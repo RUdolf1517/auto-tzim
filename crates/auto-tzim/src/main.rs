@@ -552,8 +552,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
         auto_tzim_core::state::initialize(state).map_err(state_error)?;
         let mut reported_temp = false;
         for (plan, (folder, _, _)) in plans.iter().zip(&run_profiles) {
-            let created = std::time::SystemTime::now();
-            auto_tzim_core::planner::publish(&plans_dir, plan, created)
+            let created = auto_tzim_core::planner::publish_tracked(&plans_dir, plan)
                 .map_err(|e| ConfigError::Internal(format!("plan publication: {e}")))?;
             if options.json {
                 write_scan_json(plan, folder, &identity, created)?;
@@ -1026,7 +1025,7 @@ fn apply_folders(
     } = options;
     use auto_tzim_core::{apply, history, planner};
     use std::io::Write;
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
     let internal = |error: std::io::Error| ConfigError::Internal(error.to_string());
 
     let state = plans_dir.parent().expect("plans directory has a parent");
@@ -1038,7 +1037,7 @@ fn apply_folders(
     };
     if plan_id.is_none() {
         for plan in &plans {
-            planner::publish(plans_dir, plan, SystemTime::now()).map_err(internal)?;
+            planner::publish_tracked(plans_dir, plan).map_err(internal)?;
         }
     }
 

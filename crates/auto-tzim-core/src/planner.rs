@@ -458,6 +458,114 @@ pub fn publish(
     result
 }
 
+/// Publish a CLI plan and record which older pending plan it supersedes.
+pub fn publish_tracked(
+    plans_dir: &std::path::Path,
+    plan: &Plan,
+) -> std::io::Result<std::time::SystemTime> {
+    use crate::json::Value;
+    let _lock = lifecycle_lock(plans_dir)?;
+    crate::history::private_directory(plans_dir)?;
+    let root = Value::String(base64(plan.root.as_os_str().as_bytes()));
+    let mut previous = None;
+    for entry in std::fs::read_dir(plans_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(std::ffi::OsStr::to_str) != Some("json")
+            || !entry.file_type()?.is_file()
+        {
+            continue;
+        }
+        let header = read_header(&path)?;
+        if header.member("root_raw_b64").ok() != Some(&root) {
+            continue;
+        }
+        let (Ok(Value::String(created)), Ok(Value::String(id))) =
+            (header.member("created"), header.member("plan_id"))
+        else {
+            return Err(std::io::Error::other("invalid plan lifecycle header"));
+        };
+        if previous
+            .as_ref()
+            .is_none_or(|(time, old)| (created, id) > (time, old))
+        {
+            previous = Some((created.clone(), id.clone()));
+        }
+    }
+    let created = std::time::SystemTime::now();
+    publish(plans_dir, plan, created)?;
+    if let Some((_, id)) = previous {
+        append_transition(plans_dir, &id, "superseded", "replaced_by", &plan.id)?;
+    }
+    Ok(created)
+}
+
+/// Record an approved plan as used before processing the first file.
+pub fn record_used(plans_dir: &std::path::Path, id: &str, run_id: &str) -> std::io::Result<()> {
+    let _lock = lifecycle_lock(plans_dir)?;
+    append_transition(plans_dir, id, "used", "run_id", run_id)
+}
+
+fn lifecycle_lock(plans_dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(crate::staging::SOURCE_FLAGS)
+        .open(plans_dir.with_file_name("plans.lock"))?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("expected regular plan lock"));
+    }
+    file.lock()?;
+    Ok(file)
+}
+
+fn append_transition(
+    plans_dir: &std::path::Path,
+    id: &str,
+    event: &str,
+    field: &str,
+    value: &str,
+) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(crate::staging::SOURCE_FLAGS)
+        .open(plans_dir.join("log.jsonl"))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::other("expected regular plan lifecycle log"));
+    }
+    if metadata.len() > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut tail = [0];
+        file.read_exact(&mut tail)?;
+        if tail[0] != b'\n' {
+            // Preserve a torn record and frame the next append separately.
+            file.write_all(b"\n")?;
+        }
+    }
+    let ts = format_timestamp(std::time::SystemTime::now())?;
+    writeln!(
+        file,
+        "{{\"v\":1,\"ts\":{},\"plan_id\":{},\"event\":{},{}:{}}}",
+        json_string(&ts),
+        json_string(id),
+        json_string(event),
+        json_string(field),
+        json_string(value)
+    )?;
+    file.sync_all()?;
+    std::fs::File::open(plans_dir)?.sync_all()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

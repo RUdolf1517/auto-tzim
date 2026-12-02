@@ -446,6 +446,10 @@ pub fn apply_plan(
             recovered,
         });
     }
+    let plans = state.join("plans");
+    if plans.join(format!("{}.json", plan.id)).is_file() {
+        crate::planner::record_used(&plans, &plan.id, &id)?;
+    }
     private_directory(&staging)?;
     fs::File::open(&state)?.sync_all()?;
     let mut journal = InstallJournal::create(&history.directory, &id)?;

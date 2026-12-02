@@ -1208,6 +1208,7 @@ fn valid_scan_publishes_two_immutable_plans_with_equal_hashes() {
     let files: Vec<_> = fs::read_dir(s.root.join("config/state/plans"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .collect();
     assert_eq!(files.len(), 2);
     assert_ne!(files[0], files[1]);
@@ -1449,7 +1450,9 @@ fn three_roots_are_ordered_deduplicated_and_independent() {
     );
     let all: Vec<_> = fs::read_dir(&plans_dir)
         .unwrap()
-        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| fs::read_to_string(path).unwrap())
         .collect();
     assert_eq!(all.len(), 4);
     let repeat = all
@@ -2918,4 +2921,64 @@ fn quiet_processing_preserves_saved_plans_and_requested_json() {
     let refused = s.run(&[root, "--quiet"]);
     assert_eq!(refused.status.code(), Some(6));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("confirmation requires a terminal"));
+}
+
+#[test]
+fn plan_lifecycle_records_supersession_and_use_without_rewriting_plans() {
+    use auto_tzim_core::json::{self, Value};
+
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("lifecycle");
+    let root = folder.to_str().unwrap();
+    let plans = s.root.join("config/state/plans");
+    let scan = || {
+        let output = s.run(&["scan", root, "--json"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let record = json::parse(&output.stdout).unwrap();
+        let Value::String(id) = record.member("plan_id").unwrap() else {
+            panic!("expected plan id");
+        };
+        id.clone()
+    };
+    let first = scan();
+    let first_file = plans.join(format!("{first}.json"));
+    let first_bytes = fs::read(&first_file).unwrap();
+    let second = scan();
+    let second_file = plans.join(format!("{second}.json"));
+    let second_bytes = fs::read(&second_file).unwrap();
+    let output = s.run(&["run", root, "--auto", "--plan", &second]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bytes = fs::read(plans.join("log.jsonl")).unwrap();
+    let events: Vec<_> = bytes
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| json::parse(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0].member("event").unwrap(),
+        &Value::String("superseded".into())
+    );
+    assert_eq!(events[0].member("plan_id").unwrap(), &Value::String(first));
+    assert_eq!(
+        events[0].member("replaced_by").unwrap(),
+        &Value::String(second.clone())
+    );
+    assert_eq!(
+        events[1].member("event").unwrap(),
+        &Value::String("used".into())
+    );
+    assert_eq!(events[1].member("plan_id").unwrap(), &Value::String(second));
+    assert!(events[1].member("run_id").is_ok());
+    assert_eq!(fs::read(first_file).unwrap(), first_bytes);
+    assert_eq!(fs::read(second_file).unwrap(), second_bytes);
 }

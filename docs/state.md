@@ -1,6 +1,6 @@
 # State, history and locks
 
-> **Implementation status.** This page combines the intended v0.1 record contract with implementation notes. The development branch stores plans, history, staging, cooldown and the eligibility cache in `state/` beside `config.toml`. The lock directory is resolved separately, with `AUTO_TZIM_HOME/locks` used when that variable is set. Some record fields, retention rules and the plan lifecycle log are still pending.
+> **Implementation status.** This page combines the intended v0.1 record contract with implementation notes. The development branch stores plans, history, staging, cooldown and the eligibility cache in `state/` beside `config.toml`. The lock directory is resolved separately, with `AUTO_TZIM_HOME/locks` used when that variable is set. Some record fields and retention rules are still pending.
 > Related: [architecture](architecture.md) · [cli](cli.md) · [recovery](recovery.md) · [privacy](privacy.md)
 
 Everything `auto-tzim` remembers lives in **plain files under `AUTO_TZIM_HOME`**: no database engine, no C dependency, no
@@ -26,6 +26,7 @@ $AUTO_TZIM_HOME/
         journal.jsonl            # install and recovery journal, when applicable
         in-flight.json           # temporary marker for the current file
     plans/
+      log.jsonl                 # append-only plan transitions
       <plan_id>.json             # immutable saved candidate plan
     staging/
       <run_id>/                  # private working copies and install reservations
@@ -37,7 +38,7 @@ $AUTO_TZIM_HOME/
     run.lock                     # kernel lock and holder diagnostics
 ```
 
-New state files and private directories are created with restrictive Unix permissions. The plan lifecycle log is pending. An interactive batch stores its full prompt with each folder run record. Apply diagnostics live in `logs/auto-tzim.log` beside `config.toml`, with one rotated sibling. Each file is capped at 1 MiB. The reader shows the last 30 days of events.
+New state files and private directories are created with restrictive Unix permissions. An interactive batch stores its full prompt with each folder run record. Apply diagnostics live in `logs/auto-tzim.log` beside `config.toml`, with one rotated sibling. Each file is capped at 1 MiB. The reader shows the last 30 days of events.
 
 An existing unsupported or unreadable schema marker stops readers and writers with exit `7`. A directory from an earlier development build can be read without a marker. The next successful plan publication or apply initializes it.
 
@@ -123,7 +124,7 @@ is resolvable by re-reading the filesystem — which is what [recovery](recovery
 
 One file **per folder**, written once and **never modified**; its lifecycle is a row in `log.jsonl` (`used`,
 `superseded`). A batch of three folders produces three plan files, three ids and three hashes, each recording its own
-canonical root ([D-57](manager/DECISIONS.md)) — never one blob covering several trees.
+canonical root ([D-57](manager/DECISIONS.md)) — never one blob covering several trees. The log records use after an apply is approved and supersession when a newer plan for the same root is published. `status` derives pending plans from the immutable plan files and run records, which also cover a crash between publication and the log append.
 
 **Publication is `hard_link`, not `rename`** ([D-60](manager/DECISIONS.md)): the temp file is written, `fs::hard_link(tmp, final)`
 creates the final name **only if it is free** (`EEXIST` means the id is taken ⇒ `plan_id_collision`, exit `7`), then the temp is

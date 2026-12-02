@@ -108,17 +108,17 @@ Rules:
 
 ### 3.3 `runs/<run_id>/journal.jsonl`
 
-Written only by an apply (D-29). One line per install step, so a crash can be replayed:
+Apply writes one record per install step (D-29). Common fields are `v`, `ts`, `step`, `file` and `file_raw_b64`.
 
-```json
-{"v":1,"ts":"…","file":"a.png","step":"stat","identity":{"dev":1,"ino":42,"size":1258291,"mtime_ns":…}}
-{"v":1,"ts":"…","file":"a.png","step":"staged","staged":"runs/<id>/stage/a.png","sha256":"…"}
-{"v":1,"ts":"…","file":"a.png","step":"replaced","old":".auto-tzim-old-<run>-07","sha256":"…"}
-{"v":1,"ts":"…","file":"a.png","step":"committed"}
-```
+| Step | Additional fields and purpose |
+| --- | --- |
+| `stat` | `identity` records the original device, inode, size and nanosecond modification time. |
+| `staged` | `staged_raw_b64` and `sha256` identify the verified staged copy. |
+| `replaced` | `old`, `sha256`, `reserved_dev`, `reserved_ino`, `replacement_dev` and `replacement_ino` record the intent before moving the original. |
+| `discarded` | Apply detected a changed source before moving it. Replay may remove the reservation identified in `replaced`. |
+| `committed` | The replacement is installed and the backup has been removed. |
 
-The `replaced` line is written **before** the rename-away and the `committed` line after the unlink, so a crash between them
-is resolvable by re-reading the filesystem — which is what [recovery](recovery.md) §1a does.
+[Recovery](recovery.md) uses the recorded identities and the filesystem to resolve an interrupted install.
 
 ### 3.4 `plans/<plan_id>.json` and `plans/log.jsonl`
 

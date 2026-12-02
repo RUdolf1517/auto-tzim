@@ -2,7 +2,7 @@
 
 `auto-tzim` plans and applies file optimizations using an installed [`tzim`](https://github.com/RUdolf1517/tzim). It selects files in explicitly named folders, runs `tzim` on temporary copies, and records the results locally. When an optimization succeeds, `auto-tzim` installs the verified copy using a recovery journal.
 
-**Development status.** This branch implements the AT-05 apply pipeline and part of the AT-06 CLI. It is a development build. Full MVP acceptance and release verification are pending.
+**Development status.** The CLI can build plans, apply them in confirmation or automatic mode, recover interrupted installs, and show local history. The first public release is pending full MVP acceptance and verification of the distribution packages.
 
 ## Build and try it
 
@@ -37,6 +37,7 @@ The current CLI package is `auto-tzim` 0.1.0. The planned Ratatui terminal app, 
 
 - [CLI reference](docs/cli.md), [configuration](docs/config.md), [state](docs/state.md) and [recovery](docs/recovery.md)
 - [Architecture and code map](docs/architecture.md), [contribution guide](CONTRIBUTING.md) and [dependencies](docs/dependencies.md)
+- [Release procedure](docs/releases.md) and [changelog](CHANGELOG.md)
 - [Product contract](SPEC.md), [manager charter](MANAGER-SPEC.md), [decisions](docs/manager/DECISIONS.md) and [acceptance gates](docs/manager/GATES.md)
 - [Roadmap](docs/roadmap.md) and [issue breakdown](docs/manager/ROADMAP-ISSUES.md)
 

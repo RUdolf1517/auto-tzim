@@ -49,7 +49,7 @@ interpreter, no runtime dependency, and — for the first two channels — nothi
   `tzim`'s stable `reason` code beside its verbatim note (D-27); accepted `tzim` versions are `>=0.16.0, <0.17` (D-30).
 - **No network, at all** (D-28). Not on start-up, not on a timer, not in a dependency.
 
-**Out of scope, deliberately:** the scheduler, the TUI, the GUI, any update mechanism, `--jobs`, `--force`,
+**Out of scope, deliberately:** the scheduler, the TUI, the GUI, any update mechanism, `--jobs`,
 `--strip-metadata`, `--fits-tile`, backup/undo, cloud sync, Windows, and any change inside the `tzim` repository.
 
 **Gate.** Every row of [manager/GATES.md](manager/GATES.md) — 17 acceptance rows, 23 invariants — demonstrated at one
@@ -162,7 +162,7 @@ first thing a premature `1.0` buys is the right to break someone else's automati
 
 Not "not yet" — **not planned**, and each of these is refused at the design level, not deferred:
 
-Own codecs or repackers; a `--force` flag; an undo or backup store (see [limitations](limitations.md) §1 for why the
+Own codecs or repackers; an override for safety checks; an undo or backup store (see [limitations](limitations.md) §1 for why the
 honest version of that promise is not the one people expect); cloud sync; a background agent with a menu-bar icon; a
 container image; any change inside the `tzim` repository; Windows before the safety invariants are proven on it.
 

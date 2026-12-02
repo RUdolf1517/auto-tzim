@@ -506,6 +506,44 @@ pub fn record_used(plans_dir: &std::path::Path, id: &str, run_id: &str) -> std::
     append_transition(plans_dir, id, "used", "run_id", run_id)
 }
 
+/// Remove expired plan files while holding the same lock as publication.
+pub(crate) fn prune_expired(
+    plans: &std::path::Path,
+    keep: &str,
+    now: std::time::SystemTime,
+) -> std::io::Result<()> {
+    use std::fs;
+    if !plans.try_exists()? {
+        return Ok(());
+    }
+    let _lock = lifecycle_lock(plans)?;
+    crate::history::private_directory(plans)?;
+    for entry in fs::read_dir(plans)? {
+        let entry = entry?;
+        let path = entry.path();
+        let Some(id) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
+            continue;
+        };
+        if id == keep
+            || !valid_id(id)
+            || path.extension().and_then(std::ffi::OsStr::to_str) != Some("json")
+            || !entry.file_type()?.is_file()
+            || !crate::history::record_expired(&entry.metadata()?, now)?
+        {
+            continue;
+        }
+        let header = read_header(&path)?;
+        if header.member("plan_id").ok() == Some(&crate::json::Value::String(id.into())) {
+            fs::remove_file(path)?;
+        }
+    }
+    fs::File::open(plans)?.sync_all()
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn lifecycle_lock(plans_dir: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()

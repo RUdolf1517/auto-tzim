@@ -302,7 +302,19 @@ fn inspect_state(state: &std::path::Path) -> Result<String, ConfigError> {
         Ok(entries) => {
             for entry in entries {
                 let entry = entry.map_err(err)?;
-                let header = std::fs::read(entry.path().join("run.json")).map_err(err)?;
+                if entry.file_name().to_string_lossy().starts_with(".expired-") {
+                    continue;
+                }
+                let header = match std::fs::read(entry.path().join("run.json")) {
+                    Ok(bytes) => bytes,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound
+                            && !entry.path().try_exists().map_err(err)? =>
+                    {
+                        continue
+                    }
+                    Err(error) => return Err(err(error)),
+                };
                 auto_tzim_core::json::parse(&header)
                     .map_err(|e| ConfigError::Internal(format!("run header: {e}")))?;
                 for name in ["files.jsonl", "journal.jsonl"] {

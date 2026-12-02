@@ -219,6 +219,92 @@ fn current_timestamp() -> io::Result<String> {
     Ok(timestamp(elapsed.as_secs(), elapsed.subsec_nanos()))
 }
 
+pub(crate) fn record_expired(metadata: &fs::Metadata, now: SystemTime) -> io::Result<bool> {
+    const RETENTION: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+    Ok(now
+        .duration_since(metadata.modified()?)
+        .is_ok_and(|age| age >= RETENTION))
+}
+
+/// Clear only finalized runs that no longer have a saved plan or staged data.
+pub(crate) fn prune_expired(state: &Path, now: SystemTime) -> io::Result<()> {
+    let runs = state.join("runs");
+    for entry in fs::read_dir(&runs)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|name| crate::planner::valid_id(name)) else {
+            continue;
+        };
+        if !entry.file_type()?.is_dir() || state.join("staging").join(id).try_exists()? {
+            continue;
+        }
+        let directory = entry.path();
+        let path = directory.join("run.json");
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !record_expired(&meta, now)? {
+            continue;
+        }
+        let record = crate::json::parse(&read_record(&path)?).map_err(io::Error::other)?;
+        let plan_id = string_field(&record, "plan_id")?;
+        let status = string_field(&record, "state")?;
+        let finalized = status == "completed"
+            || (matches!(status, "aborted" | "interrupted")
+                && record.member("recovered_at").is_ok());
+        if !finalized
+            || string_field(&record, "run_id")? != id
+            || !crate::planner::valid_id(plan_id)
+            || state
+                .join("plans")
+                .join(format!("{plan_id}.json"))
+                .try_exists()?
+        {
+            continue;
+        }
+        // Keep unknown files and directories even when they are inside a run folder.
+        let mut files = Vec::new();
+        for file in fs::read_dir(&directory)? {
+            let file = file?;
+            if !file.file_type()?.is_file()
+                || !matches!(
+                    file.file_name().to_str(),
+                    Some(
+                        "run.json"
+                            | "files.jsonl"
+                            | "journal.jsonl"
+                            | "proposal.txt"
+                            | "in-flight.json"
+                            | "in-flight.json.next"
+                            | "run.json.next"
+                    )
+                )
+            {
+                files.clear();
+                break;
+            }
+            files.push(file.file_name());
+        }
+        if files.is_empty() {
+            continue;
+        }
+        // Rename before removing files so directory readers never see a partially
+        // deleted live run. The random destination is inside the runs directory.
+        let expired = runs.join(format!(".expired-{}", crate::planner::plan_id()?));
+        fs::rename(&directory, &expired)?;
+        File::open(&runs)?.sync_all()?;
+        for file in files {
+            fs::remove_file(expired.join(file))?;
+        }
+        fs::remove_dir(expired)?;
+        File::open(&runs)?.sync_all()?;
+    }
+    Ok(())
+}
+
 /// Recover incomplete installations before starting another apply. The caller
 /// must hold the run lock for this scan and any subsequent processing.
 pub fn recover_runs(state: &Path) -> io::Result<Vec<RecoveredRun>> {
@@ -513,7 +599,9 @@ pub fn list(
     let mut runs = Vec::new();
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+        if entry.file_name().to_string_lossy().starts_with(".expired-")
+            || !entry.file_type()?.is_dir()
+        {
             continue;
         }
         let bytes = match read_record(&entry.path().join("run.json")) {
@@ -551,7 +639,13 @@ pub fn list(
             }
             latest.push_back(row);
         };
-        let mut reader = BufReader::new(File::open(directory.join("files.jsonl"))?);
+        let mut reader = match File::open(directory.join("files.jsonl")) {
+            Ok(file) => BufReader::new(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !directory.try_exists()? => {
+                continue
+            }
+            Err(error) => return Err(error),
+        };
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -686,7 +780,9 @@ fn index_runs(state: &Path) -> io::Result<RunIndex> {
     let mut used = std::collections::BTreeSet::new();
     for entry in runs.into_iter().flatten() {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+        if entry.file_name().to_string_lossy().starts_with(".expired-")
+            || !entry.file_type()?.is_dir()
+        {
             continue;
         }
         let record = match read_record(&entry.path().join("run.json")) {

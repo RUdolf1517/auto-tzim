@@ -229,12 +229,12 @@ whole file.
 
 | Artefact | Default retention | Configurable |
 | --- | --- | --- |
-| `runs/<run_id>/` | 90 days | yes |
+| `runs/<run_id>/` | 90 days after finalization | configuration pending |
 | `logs/` | 30 days and a size cap | yes |
-| `plans/` | 90 days, or until superseded | yes |
+| `plans/` | 90 days | configuration and early expiry on supersession pending |
 | `eligibility.jsonl` | compacted at a documented size, entries expire with the cache rules | yes |
 
-Retention deletes records, never user files, and it runs **after** the lock is taken, never concurrently with a write.
+An approved apply prunes expired plans and finalized history under the run lock, after recovery. The selected plan, any run that still has a plan or staging directory, and any run directory with unknown contents are kept. Scan and declined proposals do not prune records.
 
 ## 8. Schema versioning
 

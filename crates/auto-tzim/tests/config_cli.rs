@@ -2982,3 +2982,73 @@ fn plan_lifecycle_records_supersession_and_use_without_rewriting_plans() {
     assert_eq!(fs::read(first_file).unwrap(), first_bytes);
     assert_eq!(fs::read(second_file).unwrap(), second_bytes);
 }
+
+#[test]
+fn apply_retains_selected_plan_and_prunes_only_expired_application_records() {
+    use auto_tzim_core::json::{self, Value};
+    use std::time::Duration;
+
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("retention");
+    let user_file = folder.join("untouched.txt");
+    fs::write(&user_file, b"user data").unwrap();
+    let root = folder.to_str().unwrap();
+    let state = s.root.join("config/state");
+    let run = |args: &[&str]| {
+        let output = s.run(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let id = |output: &Output, field: &str| {
+        let record = json::parse(&output.stdout).unwrap();
+        let Value::String(id) = record.member(field).unwrap() else {
+            panic!("expected id");
+        };
+        id.clone()
+    };
+    let age = |file: &std::path::Path| {
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(91 * 24 * 60 * 60))
+            .unwrap();
+    };
+
+    let plan = id(&run(&["scan", root, "--json"]), "plan_id");
+    let plan_file = state.join("plans").join(format!("{plan}.json"));
+    age(&plan_file);
+    let used = id(
+        &run(&["run", root, "--auto", "--plan", &plan, "--json"]),
+        "run_id",
+    );
+    let old_run = state.join("runs").join(used);
+    assert!(plan_file.is_file());
+    age(&old_run.join("run.json"));
+
+    let recent = run(&["run", root, "--auto", "--json"]);
+    let kept = id(&recent, "run_id");
+    let recent_plan = state
+        .join("plans")
+        .join(format!("{}.json", id(&recent, "plan_id")));
+    let kept_run = state.join("runs").join(kept);
+    assert!(!plan_file.exists());
+    assert!(!old_run.exists());
+    assert!(kept_run.is_dir());
+
+    age(&kept_run.join("run.json"));
+    age(&recent_plan);
+    fs::write(kept_run.join("note.txt"), b"keep separately added data").unwrap();
+    run(&[root, "--auto", "--json"]);
+    assert_eq!(
+        fs::read(kept_run.join("note.txt")).unwrap(),
+        b"keep separately added data"
+    );
+    assert!(!recent_plan.exists());
+    assert_eq!(fs::read(user_file).unwrap(), b"user data");
+}

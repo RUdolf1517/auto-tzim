@@ -426,7 +426,11 @@ pub fn apply_plan(
     let recovered = if declined {
         Vec::new()
     } else {
-        crate::history::recover_runs(&state)?
+        let recovered = crate::history::recover_runs(&state)?;
+        let now = std::time::SystemTime::now();
+        crate::planner::prune_expired(&state.join("plans"), &plan.id, now)?;
+        crate::history::prune_expired(&state, now)?;
+        recovered
     };
     let id = crate::planner::plan_id()?;
     let mut history = RunHistory::start(&runs, &id, plan, binary, metadata)?;

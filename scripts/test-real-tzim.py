@@ -85,9 +85,9 @@ BASELINE_JPEG = base64.b64decode(
 )
 
 
-def execute(binary, *args, env=None, code=0):
+def execute(binary, *args, env=None, code=0, timeout=30):
     result = subprocess.run([binary, *args], env=env, stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=timeout)
     assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
     return result.stdout
 
@@ -112,27 +112,34 @@ def snapshot(root):
     return entries
 
 
-def confirm_with_terminal(auto, target, env, *options):
+def confirm_with_terminal(auto, target, env, *options, answer=b"y\n", code=0):
     master, terminal = pty.openpty()
     attributes = termios.tcgetattr(terminal)
     attributes[1] &= ~termios.OPOST
     attributes[3] &= ~termios.ECHO
+    attributes[6][termios.VEOF] = b"\x04"
     termios.tcsetattr(terminal, termios.TCSANOW, attributes)
     child = None
+    stdin = terminal
     try:
         try:
+            if answer is None:
+                # The CLI sees a terminal, but reading its write-only descriptor fails.
+                stdin = os.open(os.ttyname(terminal), os.O_WRONLY | os.O_NOCTTY)
             child = subprocess.Popen([auto, "run", target, "--mode", "confirm", *options],
-                                     env=env, stdin=terminal, stderr=terminal,
+                                     env=env, stdin=stdin, stderr=terminal,
                                      stdout=subprocess.DEVNULL)
         finally:
+            if stdin != terminal:
+                os.close(stdin)
             os.close(terminal)
 
         output = bytearray()
-        deadline = time.monotonic() + 15
-        approved = False
+        deadline = time.monotonic() + (15 if code == 0 else 2)
+        prompted = False
         while True:
             remaining = deadline - time.monotonic()
-            assert remaining > 0 and select.select([master], [], [], remaining)[0], output
+            assert remaining > 0 and select.select([master], [], [], remaining)[0], (answer, output)
             try:
                 chunk = os.read(master, 8192)
             except OSError as error:
@@ -142,10 +149,13 @@ def confirm_with_terminal(auto, target, env, *options):
             if not chunk:
                 break
             output.extend(chunk)
-            if not approved and b"Continue? [y/N] " in output:
-                os.write(master, b"y\n")
-                approved = True
-        assert child.wait(timeout=5) == 0 and approved, output
+            if not prompted and b"Continue? [y/N] " in output:
+                if answer is not None:
+                    os.write(master, answer)
+                prompted = True
+                if answer != b"y\n":
+                    deadline = time.monotonic() + 2
+        assert child.wait(timeout=2) == code and prompted == (code == 0), (answer, output)
         return bytes(output)
     finally:
         if child is not None and child.poll() is None:
@@ -276,6 +286,25 @@ def exercise(directory, binary, auto):
     print(f"PNG: {len(original)} -> {image.stat().st_size} bytes; "
           "unsupported, hidden, hard-linked and symlink entries unchanged")
 
+
+    folder = directory / "confirmation-refusals"
+    folder.mkdir()
+    image = folder / "image.png"
+    image.write_bytes(original)
+    os.utime(image, (old, old))
+    before = snapshot(folder)
+    calls.write_text("")
+    execute(auto, "run", folder, "--mode", "confirm", env=env, code=6, timeout=2)
+    confirm_with_terminal(auto, folder, env, "--json", code=6)
+    assert calls.read_text().splitlines() == ["--version", "--capabilities"] * 2
+    assert snapshot(folder) == before
+    for answer in (b"\n", b"no\n", b"\x04", b"y\x04\x04", None):
+        calls.write_text("")
+        confirm_with_terminal(auto, folder, env, answer=answer)
+        assert calls.read_text().splitlines() == ["--version", "--capabilities"], answer
+        assert snapshot(folder) == before, answer
+    declined = json.loads(execute(auto, "history", "--status", "skipped_by_user", "--json", env=env))
+    assert len(declined["rows"]) == 5, declined
 
     for name, options in (("visible", ()), ("hidden", ("--no-progress",)), ("quiet", ("--quiet",))):
         folder = directory / f"progress-{name}"

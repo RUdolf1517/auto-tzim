@@ -1121,6 +1121,7 @@ fn apply_folders(
         prompt.flush().map_err(internal)?;
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer).is_err()
+            || !answer.ends_with('\n')
             || !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
     } else {
         false

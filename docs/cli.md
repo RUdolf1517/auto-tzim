@@ -235,8 +235,9 @@ Originals will be deleted after each replacement is verified. There is no undo.
 Continue? [y/N]
 ```
 
-Anything other than `y` or `yes` — including an empty line, EOF and a closed stdin — is a refusal: exit `0`, nothing
-installed, every planned file reported `skipped_by_user`, one history row marked `declined`.
+Approval requires `y` or `yes` followed by Enter. An empty line, EOF or a read error at the prompt declines the proposal.
+The command exits `0`, records each planned file as `skipped_by_user` and marks the run `declined`.
+If stdin is closed before the run or either stdin or stderr is not a terminal, confirmation is unavailable and apply exits `6`.
 
 **The work itself is identical in both modes**, and it never touches the user's folder until the last step:
 

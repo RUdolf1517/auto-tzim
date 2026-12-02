@@ -122,17 +122,40 @@ mod tests {
             "schema = 1\n[installation]\n[[folder]]\nname = 'photos'\nroot = '/photos'\n",
         )
         .unwrap();
-        assert_eq!(config.installation.mode, "confirm");
-        assert_eq!(config.installation.update_policy, "notify");
-        assert_eq!(config.installation.allowed_major_versions, [0]);
-        let folder = &config.folder[0];
-        assert!(folder.enabled);
-        assert!(folder.recursive);
-        assert_eq!(folder.min_file_age_seconds, 60);
-        assert_eq!(folder.jobs, 1);
-        assert_eq!(folder.min_free_bytes, 268_435_456);
-        assert_eq!(folder.timeout_seconds, 900);
-        assert_eq!(folder.exclude_globs, [".git/**", ".hg/**", ".svn/**"]);
+        let docs = include_str!("../../../docs/config.md");
+        let installation = docs.split_once("## 3. `[installation]`").unwrap().1;
+        let (installation, folder) = installation.split_once("## 4. `[[folder]]`").unwrap();
+        let folder = folder.split_once("\n## ").unwrap().0;
+        let checks = [
+            (
+                installation,
+                toml::Value::try_from(config.installation).unwrap(),
+            ),
+            (folder, toml::Value::try_from(&config.folder[0]).unwrap()),
+        ];
+        for (reference, actual) in checks {
+            for (field, default) in actual.as_table().unwrap() {
+                let key = format!("| `{field}` |");
+                let row = reference
+                    .lines()
+                    .find(|line| line.starts_with(&key))
+                    .unwrap_or_else(|| panic!("missing documented field {field}"));
+                let value = row.split('|').nth(3).unwrap();
+                if field == "name" || field == "root" {
+                    assert!(!value.contains('`'), "{field} is supplied by the caller");
+                    continue;
+                }
+                let index = value
+                    .find('`')
+                    .unwrap_or_else(|| panic!("missing default for {field}"));
+                let documented = value[index + 1..].split('`').next().unwrap();
+                let parsed = toml::from_str::<toml::Table>(&format!("value = {documented}"))
+                    .ok()
+                    .and_then(|mut table| table.remove("value"))
+                    .unwrap_or_else(|| toml::Value::String(documented.to_owned()));
+                assert_eq!(&parsed, default, "documented default for {field}");
+            }
+        }
     }
 }
 

@@ -2524,10 +2524,19 @@ fn pause_blocks_apply_but_allows_preview_and_resume() {
         &auto_tzim_core::json::Value::Bool(false)
     );
 
+    let incompatible = s.run_scenario(
+        &[root, "--auto", "--force"],
+        &[("AT04_VERSION", "tzim 0.17.0\n")],
+    );
+    assert_eq!(incompatible.status.code(), Some(3));
+    fs::write(s.root.join("tzim-calls"), "").unwrap();
     let blocked = s.run(&[root, "--auto", "--force"]);
     assert_eq!(blocked.status.code(), Some(6));
     assert!(String::from_utf8_lossy(&blocked.stderr).contains("paused"));
-    assert!(!s.root.join("tzim-calls").exists());
+    assert_eq!(
+        fs::read_to_string(s.root.join("tzim-calls")).unwrap(),
+        "--version\n--capabilities\n"
+    );
     assert!(s.run(&[root, "--dry-run"]).status.success());
 
     let resume = s.run(&["resume", "--json"]);
@@ -2557,7 +2566,7 @@ fn pause_blocks_apply_but_allows_preview_and_resume() {
 }
 
 #[test]
-fn staging_headroom_refuses_before_starting_tzim() {
+fn stale_plan_precedes_staging_headroom_and_neither_processes_files() {
     let s = Sandbox::new();
     s.configure_tzim();
     let root = s.folder("storage-case");
@@ -2575,7 +2584,25 @@ fn staging_headroom_refuses_before_starting_tzim() {
         String::from_utf8_lossy(&refused.stderr)
     );
     assert!(String::from_utf8_lossy(&refused.stderr).contains("min_free_bytes"));
-    assert!(!s.root.join("tzim-calls").exists());
+    assert_eq!(
+        fs::read_to_string(s.root.join("tzim-calls")).unwrap(),
+        "--version\n--capabilities\n"
+    );
+    fs::write(s.root.join("tzim-calls"), "").unwrap();
+    let stale = s.run(&[
+        "run",
+        "--folder",
+        "storage",
+        "--auto",
+        "--plan",
+        "00000000000000000000000000000000",
+    ]);
+    assert_eq!(stale.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("stale_plan"));
+    assert_eq!(
+        fs::read_to_string(s.root.join("tzim-calls")).unwrap(),
+        "--version\n--capabilities\n"
+    );
     assert!(!s.root.join("config/state/staging").exists());
     assert!(s
         .run(&["run", "--folder", "storage", "--dry-run"])

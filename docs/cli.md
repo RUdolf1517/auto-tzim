@@ -331,10 +331,15 @@ Rules:
 130/143  >  7  >  2  >  8  >  3  >  6  >  5  >  1  >  0
 ```
 
-**Fixed preflight order** of a run — each step may return before the next:
+**Fixed preflight order** of an apply. Each step may return before the next.
 
-1. parse arguments → `2`; 2. load config → `2`; 3. take the lock → `8`; 4. read the binary identity and version → `3`;
-5. `pause` → `6`; 6. folder enabled → `6`; 7. matching plan → `6`; 8. free space → `6`; 9. discovery, then per-file work.
+1. Parse arguments, load config and validate requested roots and profile options. Invalid input returns `2`.
+2. Take the run lock (`8`), then probe the binary's version and capabilities (`3`).
+3. Check pause, whether the requested folders are enabled, terminal requirements and cooldown (`6`).
+4. Discover candidates and build the read-only plan. Check any supplied plan ID against the result, then verify staging headroom (`6` for a stale plan or insufficient space).
+5. Publish the new plan if needed, obtain interactive approval when required, then start per-file work.
+
+A refusal after the adapter check may perform the two flag-only probes. Candidate discovery and those probes precede any per-file invocation.
 
 The raw `tzim` exit code is stored in history and is **never** our exit code (charter invariant 19). A `tzim` exit `4`
 (verification failure) becomes `failed` with `kind=verify`, aborts the plan (remaining files `interrupted`, critical

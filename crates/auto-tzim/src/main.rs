@@ -419,17 +419,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
         let _run_lock = apply
             .then(auto_tzim_core::runner::acquire_run_lock)
             .transpose()?;
-        if apply && profiles.iter().any(|profile| !profile.enabled) {
-            return Err(ConfigError::TreeChanged("folder_disabled".into()));
-        }
-        if apply && matches!(mode, RunMode::Confirm) {
-            use std::io::IsTerminal;
-            if options.json || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
-                return Err(ConfigError::TreeChanged(
-                    "confirmation requires a terminal; use --auto for unattended runs".into(),
-                ));
-            }
-        }
+        let identity = apply.then(|| inspect_binary(&settings)).transpose()?;
         let state_home = config_path
             .parent()
             .ok_or_else(|| ConfigError::Internal("missing state directory".into()))?;
@@ -443,6 +433,20 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                 return Err(ConfigError::TreeChanged(
                     "paused: run auto-tzim resume".into(),
                 ));
+            }
+            if profiles.iter().any(|profile| !profile.enabled) {
+                return Err(ConfigError::TreeChanged("folder_disabled".into()));
+            }
+            if matches!(mode, RunMode::Confirm) {
+                use std::io::IsTerminal;
+                if options.json
+                    || !std::io::stdin().is_terminal()
+                    || !std::io::stderr().is_terminal()
+                {
+                    return Err(ConfigError::TreeChanged(
+                        "confirmation requires a terminal; use --auto for unattended runs".into(),
+                    ));
+                }
             }
             let cooldown = match auto_tzim_core::cooldown::Cooldown::load(state) {
                 Ok(cooldown) => cooldown,
@@ -469,7 +473,13 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
         }
         let run_profiles: Vec<_> = profiles
             .iter()
-            .map(|profile| (profile.name.clone(), profile.timeout_seconds))
+            .map(|profile| {
+                (
+                    profile.name.clone(),
+                    profile.timeout_seconds,
+                    profile.min_free_bytes,
+                )
+            })
             .collect();
         let now = std::time::SystemTime::now();
         let discovered = batch::discover(profiles, now).map_err(|error| match error {
@@ -479,35 +489,53 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
             }
             batch::BatchError::Discovery(message) => ConfigError::Internal(message),
         })?;
-        if apply {
-            let state = plans_dir.parent().expect("state directory");
-            let available = auto_tzim_core::staging::available_bytes(&state.join("staging"))
-                .map_err(|error| ConfigError::Internal(format!("staging free space: {error}")))?;
-            for (folder, discovery) in &discovered {
-                let peak = discovery
-                    .candidates
-                    .iter()
-                    .map(|row| row.identity.size)
-                    .max()
-                    .unwrap_or(0);
-                let required = u128::from(folder.min_free_bytes) + u128::from(peak);
-                if u128::from(available) < required {
-                    return Err(ConfigError::TreeChanged(format!(
-                        "min_free_bytes: {} needs {required} bytes in staging, {available} available",
-                        folder.root.display(),
-                    )));
-                }
-            }
-        }
-        let identity = inspect_binary(&settings)?;
+        let identity = match identity {
+            Some(identity) => identity,
+            None => inspect_binary(&settings)?,
+        };
         if !apply && !options.json {
             print_identity(&identity);
         }
-        let plans = auto_tzim_core::planner::build_plans(discovered, |folder, candidate| {
+        let mut plans = auto_tzim_core::planner::build_plans(discovered, |folder, candidate| {
             Ok(auto_tzim_core::planner::arguments(folder, candidate))
         })
         .map_err(|error| ConfigError::Internal(format!("plan creation: {error:?}")))?;
         if apply {
+            if let Some(id) = plan_id {
+                let stale = || ConfigError::TreeChanged("stale_plan: scan the folder again".into());
+                if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err(stale());
+                }
+                let plan = &mut plans[0];
+                if !auto_tzim_core::planner::matches_file(
+                    plan,
+                    &plans_dir.join(format!("{id}.json")),
+                    id,
+                )
+                .map_err(|_| stale())?
+                {
+                    return Err(stale());
+                }
+                plan.id = id.into();
+            }
+            let state = plans_dir.parent().expect("state directory");
+            let available = auto_tzim_core::staging::available_bytes(&state.join("staging"))
+                .map_err(|error| ConfigError::Internal(format!("staging free space: {error}")))?;
+            for (plan, (_, _, min_free_bytes)) in plans.iter().zip(&run_profiles) {
+                let peak = plan
+                    .rows
+                    .iter()
+                    .map(|row| row.candidate.identity.size)
+                    .max()
+                    .unwrap_or(0);
+                let required = u128::from(*min_free_bytes) + u128::from(peak);
+                if u128::from(available) < required {
+                    return Err(ConfigError::TreeChanged(format!(
+                        "min_free_bytes: {} needs {required} bytes in staging, {available} available",
+                        plan.root.display(),
+                    )));
+                }
+            }
             return apply_folders(
                 &plans_dir,
                 plans,
@@ -524,7 +552,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
             );
         }
         let mut reported_temp = false;
-        for (plan, (folder, _)) in plans.iter().zip(&run_profiles) {
+        for (plan, (folder, _, _)) in plans.iter().zip(&run_profiles) {
             let created = std::time::SystemTime::now();
             auto_tzim_core::planner::publish(&plans_dir, plan, created)
                 .map_err(|e| ConfigError::Internal(format!("plan publication: {e}")))?;
@@ -980,8 +1008,8 @@ struct ApplyOptions<'a> {
 
 fn apply_folders(
     plans_dir: &std::path::Path,
-    mut plans: Vec<auto_tzim_core::planner::Plan>,
-    profiles: &[(String, u32)],
+    plans: Vec<auto_tzim_core::planner::Plan>,
+    profiles: &[(String, u32, u64)],
     binary: &auto_tzim_core::adapter::Identity,
     config_hash: &str,
     options: ApplyOptions<'_>,
@@ -1005,19 +1033,7 @@ fn apply_folders(
             eprintln!("diagnostic log: {error}");
         }
     };
-    if let Some(id) = plan_id {
-        let stale = || ConfigError::TreeChanged("stale_plan: scan the folder again".into());
-        if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(stale());
-        }
-        let plan = &mut plans[0];
-        if !planner::matches_file(plan, &plans_dir.join(format!("{id}.json")), id)
-            .map_err(|_| stale())?
-        {
-            return Err(stale());
-        }
-        plan.id = id.into();
-    } else {
+    if plan_id.is_none() {
         for plan in &plans {
             planner::publish(plans_dir, plan, SystemTime::now()).map_err(internal)?;
         }
@@ -1049,7 +1065,7 @@ fn apply_folders(
     let signals = signals::ApplySignals::install().map_err(internal)?;
     let mut completed = 0;
     let mut code = 0;
-    for (plan, (folder, timeout)) in plans.iter().zip(profiles) {
+    for (plan, (folder, timeout, _)) in plans.iter().zip(profiles) {
         let metadata = history::RunMetadata {
             folder,
             mode: match (mode, declined) {

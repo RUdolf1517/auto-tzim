@@ -126,7 +126,7 @@ Both exist; they are unrelated, and neither implies the other.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--json` | off | typed NDJSON on stdout (§3); implies non-interactive behaviour and no progress line |
-| `-q, --quiet` | off | suppress human output; errors still go to stderr |
+| `-q, --quiet` | off | for `scan` and `run`, suppress human stdout. Confirmation, errors and requested JSON remain available |
 | `--no-color` / `--color <WHEN>` | `auto` | `auto` honours `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `TERM=dumb` and the terminal test; `--json` is never coloured |
 | `--no-progress` | off | never draw the progress line |
 | `-h, --help`, `-V, --version` | — | stdout, exit `0` |
@@ -357,7 +357,7 @@ notes.txt        skip  unsupported format        ← known only after an apply, 
 ```
 
 - scan lines describe **policy decisions and file facts only**; whether a file will shrink is unknown until an apply;
-- one row per file, summary last; `--quiet` prints only the summary;
+- `scan` lists candidate rows and a summary. `--quiet` suppresses human stdout.
 - colour marks the outcome only (green rewrite, dim nothing to do, yellow skip, red failure), plain through a pipe,
   never in `--json`;
 - the progress line goes to stderr, only on a terminal, never with `--quiet`/`--json`/`--no-progress`.

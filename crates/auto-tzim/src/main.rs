@@ -93,6 +93,9 @@ enum Command {
 struct FolderInputs {
     #[arg(long)]
     json: bool,
+    /// Suppress human output while keeping errors and confirmation prompts.
+    #[arg(short, long)]
+    quiet: bool,
     #[arg(value_parser = clap::builder::ValueParser::os_string())]
     paths: Vec<OsString>,
     #[arg(long, value_name = "NAME")]
@@ -487,7 +490,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
             Some(identity) => identity,
             None => inspect_binary(&settings)?,
         };
-        if !apply && !options.json {
+        if !apply && !options.json && !options.quiet {
             print_identity(&identity);
         }
         let mut plans = auto_tzim_core::planner::build_plans(discovered, |folder, candidate| {
@@ -539,6 +542,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                 ApplyOptions {
                     mode,
                     json: options.json,
+                    quiet: options.quiet,
                     plan_id,
                     cooldown_hours,
                     total,
@@ -556,7 +560,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                 for diagnostic in &plan.discovery.diagnostics {
                     eprintln!("{}: {}", diagnostic.path.display(), diagnostic.reason);
                 }
-            } else {
+            } else if !options.quiet {
                 print!(
                     "{}",
                     auto_tzim_core::summary::plan_with_diagnostics(plan, !reported_temp)
@@ -998,6 +1002,7 @@ fn write_scan_json(
 struct ApplyOptions<'a> {
     mode: RunMode,
     json: bool,
+    quiet: bool,
     plan_id: Option<&'a str>,
     cooldown_hours: u32,
     total: usize,
@@ -1014,6 +1019,7 @@ fn apply_folders(
     let ApplyOptions {
         mode,
         json,
+        quiet,
         plan_id,
         cooldown_hours,
         total,
@@ -1114,7 +1120,7 @@ fn apply_folders(
         }
         completed += 1;
     }
-    if !json {
+    if !json && !quiet {
         if declined {
             println!("declined {completed}/{total} folders");
         } else {

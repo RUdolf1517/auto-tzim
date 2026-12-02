@@ -2886,3 +2886,36 @@ fn disabled_profile_also_blocks_its_explicit_path() {
         &auto_tzim_core::json::Value::String("saved".into())
     );
 }
+
+#[test]
+fn quiet_processing_preserves_saved_plans_and_requested_json() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("quiet-case");
+    let root = folder.to_str().unwrap();
+    let scan = s.run(&["scan", root, "-q"]);
+    assert!(scan.status.success());
+    assert!(scan.stdout.is_empty());
+    assert_eq!(
+        fs::read_dir(s.root.join("config/state/plans"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    let run = s.run(&[root, "--auto", "--quiet"]);
+    assert!(run.status.success());
+    assert!(run.stdout.is_empty());
+
+    let json = s.run(&[root, "--dry-run", "--quiet", "--json"]);
+    assert!(json.status.success());
+    let record = auto_tzim_core::json::parse(&json.stdout).unwrap();
+    assert_eq!(
+        record.member("type").unwrap(),
+        &auto_tzim_core::json::Value::String("plan".into())
+    );
+
+    let refused = s.run(&[root, "--quiet"]);
+    assert_eq!(refused.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("confirmation requires a terminal"));
+}

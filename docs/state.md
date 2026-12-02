@@ -17,6 +17,7 @@ database's guarantees are assumed.
 $AUTO_TZIM_HOME/
   config.toml                    # 0600, atomic replacement
   state/
+    schema.json                  # schema 1 and initialization timestamp
     runs/
       <run_id>/
         run.json                 # run summary, atomically finalized
@@ -35,7 +36,9 @@ $AUTO_TZIM_HOME/
     run.lock                     # kernel lock and holder diagnostics
 ```
 
-New state files and private directories are created with restrictive Unix permissions. The intended schema marker, saved proposal and plan lifecycle log are pending. Apply diagnostics live in `logs/auto-tzim.log` beside `config.toml`, with one rotated sibling. Each file is capped at 1 MiB. The reader shows the last 30 days of events.
+New state files and private directories are created with restrictive Unix permissions. The intended saved proposal and plan lifecycle log are pending. Apply diagnostics live in `logs/auto-tzim.log` beside `config.toml`, with one rotated sibling. Each file is capped at 1 MiB. The reader shows the last 30 days of events.
+
+An existing unsupported or unreadable schema marker stops readers and writers with exit `7`. A directory from an earlier development build can be read without a marker. The next successful plan publication or apply initializes it.
 
 ## 2. The three primitives
 

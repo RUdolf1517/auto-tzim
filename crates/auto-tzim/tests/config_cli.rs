@@ -2824,3 +2824,35 @@ fn logs_filters_local_apply_events_and_emits_one_json_object() {
     assert!(read("different").is_empty());
     assert!(String::from_utf8_lossy(&run(&["logs"]).stdout).contains("run_finished"));
 }
+
+#[test]
+fn state_schema_is_initialized_once_and_unknown_versions_fail_closed() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let root = s.folder("state-schema");
+    let root = root.to_str().unwrap();
+    let marker = s.root.join("config/state/schema.json");
+    assert!(!marker.exists());
+    assert!(s.run(&["scan", root]).status.success());
+    let initial = fs::read(&marker).unwrap();
+    let schema = auto_tzim_core::json::parse(&initial).unwrap();
+    assert_eq!(schema.integer("schema").unwrap(), 1);
+    assert!(schema.member("created").is_ok());
+    assert!(s.run(&[root, "--auto"]).status.success());
+    assert_eq!(fs::read(&marker).unwrap(), initial);
+
+    fs::write(&marker, br#"{"schema":999}"#).unwrap();
+    let calls = s.root.join("tzim-calls");
+    let before = fs::read(&calls).unwrap();
+    for args in [
+        vec!["run", root, "--auto"],
+        vec!["scan", root],
+        vec!["status", "--json"],
+        vec!["history", "--json"],
+    ] {
+        let output = s.run(&args);
+        assert_eq!(output.status.code(), Some(7), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported state schema: 999"));
+    }
+    assert_eq!(fs::read(calls).unwrap(), before);
+}

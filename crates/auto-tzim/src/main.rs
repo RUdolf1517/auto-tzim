@@ -288,22 +288,10 @@ fn inspect_state(state: &std::path::Path) -> Result<String, ConfigError> {
             }
         }
     }
-    let schema = match std::fs::read(state.join("schema.json")) {
-        Ok(bytes) => {
-            let value = auto_tzim_core::json::parse(&bytes)
-                .map_err(|e| ConfigError::Internal(format!("state schema: {e}")))?;
-            let number = value
-                .integer("schema")
-                .map_err(|e| ConfigError::Internal(format!("state schema: {e}")))?;
-            if number != 1 {
-                return Err(ConfigError::Internal(format!(
-                    "unsupported state schema: {number}"
-                )));
-            }
-            "1"
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "not initialized",
-        Err(error) => return Err(err(error)),
+    let schema = if auto_tzim_core::state::validate(state).map_err(err)? {
+        "1"
+    } else {
+        "not initialized"
     };
     let runs = state.join("runs");
     let mut tail_recovered = false;
@@ -416,17 +404,20 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
         } else {
             RunMode::Confirm
         });
-        let _run_lock = apply
-            .then(auto_tzim_core::runner::acquire_run_lock)
-            .transpose()?;
-        let identity = apply.then(|| inspect_binary(&settings)).transpose()?;
         let state_home = config_path
             .parent()
             .ok_or_else(|| ConfigError::Internal("missing state directory".into()))?;
         let plans_dir = state_home.join("state/plans");
+        let state = plans_dir.parent().expect("state directory");
+        let state_error =
+            |error: std::io::Error| ConfigError::Internal(format!("state schema: {error}"));
+        auto_tzim_core::state::validate(state).map_err(state_error)?;
+        let _run_lock = apply
+            .then(auto_tzim_core::runner::acquire_run_lock)
+            .transpose()?;
+        let identity = apply.then(|| inspect_binary(&settings)).transpose()?;
         let total = profiles.len();
         if apply {
-            let state = plans_dir.parent().expect("state directory");
             let paused = auto_tzim_core::pause::is_paused(state)
                 .map_err(|error| ConfigError::Internal(format!("pause state: {error}")))?;
             if paused {
@@ -518,7 +509,6 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                 }
                 plan.id = id.into();
             }
-            let state = plans_dir.parent().expect("state directory");
             let available = auto_tzim_core::staging::available_bytes(&state.join("staging"))
                 .map_err(|error| ConfigError::Internal(format!("staging free space: {error}")))?;
             for (plan, (_, _, min_free_bytes)) in plans.iter().zip(&run_profiles) {
@@ -536,6 +526,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                     )));
                 }
             }
+            auto_tzim_core::state::initialize(state).map_err(state_error)?;
             return apply_folders(
                 &plans_dir,
                 plans,
@@ -551,6 +542,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                 },
             );
         }
+        auto_tzim_core::state::initialize(state).map_err(state_error)?;
         let mut reported_temp = false;
         for (plan, (folder, _, _)) in plans.iter().zip(&run_profiles) {
             let created = std::time::SystemTime::now();
@@ -581,6 +573,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
             .ok_or_else(|| ConfigError::Internal("missing state parent".into()))?
             .join("state");
         let internal = |error: std::io::Error| ConfigError::Internal(format!("status: {error}"));
+        auto_tzim_core::state::validate(&state).map_err(internal)?;
         let paused = pause::is_paused(&state).map_err(internal)?;
         let active = runner::active_run()?;
         let records = history::status_records(&state).map_err(internal)?;
@@ -676,6 +669,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
             .ok_or_else(|| ConfigError::Internal("missing state parent".into()))?
             .join("state");
         let internal = |error: std::io::Error| ConfigError::Internal(error.to_string());
+        auto_tzim_core::state::validate(&state).map_err(internal)?;
         let rows = history::list(&state, folder.as_deref(), status.as_deref(), *limit)
             .map_err(internal)?;
         if *json {

@@ -26,3 +26,4 @@ pub mod install;
 mod eligibility;
 pub mod logs;
 pub mod pause;
+pub mod state;

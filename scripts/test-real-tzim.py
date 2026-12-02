@@ -2,17 +2,21 @@
 
 import argparse
 import base64
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import pty
+import select
 import shlex
 import signal
 import struct
 import subprocess
 import tarfile
 import tempfile
+import termios
 import time
 import urllib.request
 import zlib
@@ -106,6 +110,48 @@ def snapshot(root):
             meta.st_dev, meta.st_ino, meta.st_mode, meta.st_size, meta.st_nlink, meta.st_mtime_ns, content,
         )
     return entries
+
+
+def confirm_with_terminal(auto, target, env, *options):
+    master, terminal = pty.openpty()
+    attributes = termios.tcgetattr(terminal)
+    attributes[1] &= ~termios.OPOST
+    attributes[3] &= ~termios.ECHO
+    termios.tcsetattr(terminal, termios.TCSANOW, attributes)
+    child = None
+    try:
+        try:
+            child = subprocess.Popen([auto, "run", target, "--mode", "confirm", *options],
+                                     env=env, stdin=terminal, stderr=terminal,
+                                     stdout=subprocess.DEVNULL)
+        finally:
+            os.close(terminal)
+
+        output = bytearray()
+        deadline = time.monotonic() + 15
+        approved = False
+        while True:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0 and select.select([master], [], [], remaining)[0], output
+            try:
+                chunk = os.read(master, 8192)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                break
+            if not chunk:
+                break
+            output.extend(chunk)
+            if not approved and b"Continue? [y/N] " in output:
+                os.write(master, b"y\n")
+                approved = True
+        assert child.wait(timeout=5) == 0 and approved, output
+        return bytes(output)
+    finally:
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait()
+        os.close(master)
 
 
 def check_interrupt(directory, binary):
@@ -229,6 +275,17 @@ def exercise(directory, binary, auto):
     assert linked_source.read_bytes() == original
     print(f"PNG: {len(original)} -> {image.stat().st_size} bytes; "
           "unsupported, hidden, hard-linked and symlink entries unchanged")
+
+
+    for name, options in (("visible", ()), ("hidden", ("--no-progress",)), ("quiet", ("--quiet",))):
+        folder = directory / f"progress-{name}"
+        folder.mkdir()
+        image = folder / "image.png"
+        image.write_bytes(original)
+        os.utime(image, (old, old))
+        screen = confirm_with_terminal(auto, folder, env, *options)
+        assert (b'[1/1] "image.png"' in screen) == (name == "visible"), screen
+        assert image.stat().st_size < len(original)
 
 
 def main():

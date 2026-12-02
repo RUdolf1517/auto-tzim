@@ -96,6 +96,9 @@ struct FolderInputs {
     /// Suppress human output while keeping errors and confirmation prompts.
     #[arg(short, long)]
     quiet: bool,
+    /// Suppress interactive file progress.
+    #[arg(long)]
+    no_progress: bool,
     #[arg(value_parser = clap::builder::ValueParser::os_string())]
     paths: Vec<OsString>,
     #[arg(long, value_name = "NAME")]
@@ -555,6 +558,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                     mode,
                     json: options.json,
                     quiet: options.quiet,
+                    no_progress: options.no_progress,
                     plan_id,
                     cooldown_hours,
                     state_retention_days: settings.installation.state_retention_days,
@@ -1015,6 +1019,7 @@ struct ApplyOptions<'a> {
     mode: RunMode,
     json: bool,
     quiet: bool,
+    no_progress: bool,
     plan_id: Option<&'a str>,
     cooldown_hours: u32,
     state_retention_days: u32,
@@ -1033,13 +1038,14 @@ fn apply_folders(
         mode,
         json,
         quiet,
+        no_progress,
         plan_id,
         cooldown_hours,
         state_retention_days,
         total,
     } = options;
     use auto_tzim_core::{apply, history, planner};
-    use std::io::Write;
+    use std::io::{IsTerminal, Write};
     use std::time::Duration;
     let internal = |error: std::io::Error| ConfigError::Internal(error.to_string());
 
@@ -1080,6 +1086,12 @@ fn apply_folders(
         .transpose()
         .map_err(internal)?;
     let signals = signals::ApplySignals::install().map_err(internal)?;
+    let show_progress = matches!(mode, RunMode::Confirm)
+        && !declined
+        && !quiet
+        && !json
+        && !no_progress
+        && std::io::stderr().is_terminal();
     let mut completed = 0;
     let mut code = 0;
     for (plan, (folder, timeout, _)) in plans.iter().zip(profiles) {
@@ -1103,6 +1115,17 @@ fn apply_folders(
             &metadata,
             Duration::from_secs(u64::from(*timeout)),
             &signals.cancellation,
+            |index, row| {
+                if show_progress {
+                    // A progress display failure must not stop an approved apply.
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "[{index}/{}] {}",
+                        plan.rows.len(),
+                        planner::json_string(&row.candidate.path.to_string_lossy()),
+                    );
+                }
+            },
         )
         .map_err(|error| {
             let message = format!("apply: {error:?}");

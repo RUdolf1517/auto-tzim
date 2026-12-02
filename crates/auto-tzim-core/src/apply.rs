@@ -201,6 +201,7 @@ printf '%s\n' '{"type":"file","status":"optimized","reason_code":null,"note":nul
             },
             Duration::ZERO,
             &Cancellation::default(),
+            |_, _| {},
         )
         .unwrap();
         assert_eq!(declined.exit_code, 0);
@@ -234,6 +235,7 @@ printf '%s\n' '{"type":"file","status":"optimized","reason_code":null,"note":nul
             &metadata,
             Duration::from_secs(2),
             &Cancellation::default(),
+            |_, _| {},
         )
         .unwrap();
         assert_eq!(output.exit_code, 0);
@@ -307,6 +309,7 @@ printf '%s\n' '{"type":"file","status":"optimized","reason_code":null,"note":nul
             &metadata,
             Duration::ZERO,
             &cancellation,
+            |_, _| {},
         )
         .unwrap();
         assert_eq!(cancelled.exit_code, 130);
@@ -361,6 +364,7 @@ printf '%s\n' '{"type":"file","status":"optimized","reason_code":null,"note":nul
                 &metadata,
                 Duration::from_secs(2),
                 &Cancellation::default(),
+                |_, _| {},
             )
             .unwrap();
             assert_eq!(outcome.exit_code, 0);
@@ -406,6 +410,7 @@ pub fn apply_plan(
     metadata: &crate::history::RunMetadata<'_>,
     timeout: Duration,
     cancellation: &Cancellation,
+    mut on_file: impl FnMut(usize, &crate::planner::Row),
 ) -> Result<RunOutcome, PlanError> {
     use crate::history::{private_directory, RunHistory};
     use std::os::unix::fs::DirBuilderExt;
@@ -467,7 +472,7 @@ pub fn apply_plan(
     let mut stopped_early = false;
     let mut cache = crate::eligibility::Cache::open(&state)?;
     let mut started_processing = false;
-    for row in &plan.rows {
+    for (index, row) in plan.rows.iter().enumerate() {
         let started = Instant::now();
         if let Some(signal) = cancellation.requested() {
             exit_code = signal as u8;
@@ -475,6 +480,7 @@ pub fn apply_plan(
         let processing = !stopped_early && exit_code < 128;
         let result = if processing {
             history.begin_file(row)?;
+            on_file(index + 1, row);
             let key = crate::eligibility::Key::new(&plan.root, row, binary, metadata.config_hash);
             let hit = match staging::check_source(&plan.root, &row.candidate) {
                 Ok(_) => cache.lookup(&key, row.candidate.identity.size),

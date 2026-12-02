@@ -128,7 +128,7 @@ Both exist; they are unrelated, and neither implies the other.
 | `--json` | off | typed NDJSON on stdout (§3); implies non-interactive behaviour and no progress line |
 | `-q, --quiet` | off | for `scan` and `run`, suppress human stdout. Confirmation, errors and requested JSON remain available |
 | `--no-color` / `--color <WHEN>` | `auto` | `auto` honours `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `TERM=dumb` and the terminal test; `--json` is never coloured |
-| `--no-progress` | off | never draw the progress line |
+| `--no-progress` | off | suppress per-file progress during interactive apply |
 | `-h, --help`, `-V, --version` | — | stdout, exit `0` |
 
 There is no `--config PATH`: the location is fixed ([config](config.md) §1) and relocated only by `AUTO_TZIM_HOME`, so
@@ -360,7 +360,7 @@ notes.txt        skip  unsupported format        ← known only after an apply, 
 - `scan` lists candidate rows and a summary. `--quiet` suppresses human stdout.
 - colour marks the outcome only (green rewrite, dim nothing to do, yellow skip, red failure), plain through a pipe,
   never in `--json`;
-- the progress line goes to stderr, only on a terminal, never with `--quiet`/`--json`/`--no-progress`.
+- interactive apply reports the current file and its position in the plan on terminal stderr. `--quiet`, `--json` and `--no-progress` suppress these lines.
 
 ## 6. Conformance notes
 

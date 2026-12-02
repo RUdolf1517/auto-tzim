@@ -28,7 +28,19 @@ pub fn resolve_inputs(
                             .map_err(|e| format!("current directory: {e}"))?
                             .join(path)
                     };
-                    direct(absolute)
+                    let canonical = std::fs::canonicalize(&absolute).ok();
+                    let saved = config.folder.iter().find(|folder| {
+                        folder.root == absolute
+                            || canonical.as_ref().is_some_and(|root| folder.root == *root)
+                    });
+                    if let Some(saved) = saved {
+                        let mut profile = saved.clone();
+                        // Validate the supplied path, including any symlink, in preflight.
+                        profile.root = absolute;
+                        profile
+                    } else {
+                        direct(absolute)
+                    }
                 }
                 RootInput::Folder(name) => config
                     .folder

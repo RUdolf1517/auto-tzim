@@ -416,6 +416,9 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
             .then(auto_tzim_core::runner::acquire_run_lock)
             .transpose()?;
         let identity = apply.then(|| inspect_binary(&settings)).transpose()?;
+        if !apply && profiles.iter().any(|profile| !profile.enabled) {
+            return Err(ConfigError::TreeChanged("folder_disabled".into()));
+        }
         let total = profiles.len();
         if apply {
             let paused = auto_tzim_core::pause::is_paused(state)

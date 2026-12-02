@@ -161,7 +161,7 @@ first), each naming the field, the rule and a suggested correction.
 
 **Optional.** Remembering a folder is a convenience, not a prerequisite: `auto-tzim PATH` works on a folder the config has
 never seen ([D-46](manager/DECISIONS.md)). What `add` buys is a stored name and stored defaults, so the path stops being
-retyped.
+retyped. A path that resolves to a saved root uses that profile, including its enabled flag. Unconfigured paths use the default profile.
 
 Validates and canonicalises every `PATH`, creates one profile each, processes nothing, prints the resulting profiles
 including the canonical roots. **All or nothing**: if one path is invalid, none is added ([D-49](manager/DECISIONS.md)).

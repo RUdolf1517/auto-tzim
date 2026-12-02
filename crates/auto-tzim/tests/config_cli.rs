@@ -2856,3 +2856,33 @@ fn state_schema_is_initialized_once_and_unknown_versions_fail_closed() {
     }
     assert_eq!(fs::read(calls).unwrap(), before);
 }
+
+#[test]
+fn disabled_profile_also_blocks_its_explicit_path() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("managed");
+    let root = folder.to_str().unwrap();
+    assert!(s
+        .run(&["folder", "add", root, "--name", "saved"])
+        .status
+        .success());
+    assert!(s.run(&["folder", "disable", "saved"]).status.success());
+    for args in [
+        vec!["scan", "--folder", "saved"],
+        vec!["scan", root],
+        vec![root, "--auto", "--force"],
+    ] {
+        let output = s.run(&args);
+        assert_eq!(output.status.code(), Some(6), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("folder_disabled"));
+    }
+    assert!(s.run(&["folder", "enable", "saved"]).status.success());
+    let scan = s.run(&["scan", root, "--json"]);
+    assert!(scan.status.success());
+    let record = auto_tzim_core::json::parse(&scan.stdout).unwrap();
+    assert_eq!(
+        record.member("folder").unwrap(),
+        &auto_tzim_core::json::Value::String("saved".into())
+    );
+}

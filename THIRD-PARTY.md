@@ -54,5 +54,4 @@ dependency tree becomes the other's.
 ## A note for anyone packaging this
 
 The binary is statically linked against musl on Linux and needs no runtime dependency beyond the C library contract of the
-target. The Qt front door (v0.4) is a **separate artifact** with its own dependency on the Qt runtime (D-34) — a packager
-who ships the CLI does not inherit Qt, which is the reason the split exists.
+target. The planned desktop GUI (v0.4) ships as a separate artifact. Review the selected `eframe` / `egui` features, platform dependencies and license notices when packaging it (D-34).

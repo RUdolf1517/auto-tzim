@@ -1,7 +1,6 @@
 # State, history and locks
 
-> **Status: specification, no implementation.** The layout below is a plan; the first implementation must match it or
-> bring a decision.
+> **Implementation status.** This page combines the intended v0.1 record contract with implementation notes. The development branch stores plans, history, staging, cooldown and the eligibility cache in `state/` beside `config.toml`. The lock directory is resolved separately, with `AUTO_TZIM_HOME/locks` used when that variable is set. Some record fields, retention rules and the plan lifecycle log are still pending.
 > Related: [architecture](architecture.md) · [cli](cli.md) · [recovery](recovery.md) · [privacy](privacy.md)
 
 Everything `auto-tzim` remembers lives in **plain files under `AUTO_TZIM_HOME`**: no database engine, no C dependency, no
@@ -18,25 +17,25 @@ database's guarantees are assumed.
 $AUTO_TZIM_HOME/
   config.toml                    # 0600, atomic replacement
   state/
-    schema.json                  # {"schema":1,"created":"…"} written once
     runs/
       <run_id>/
-        run.json                 # header at start, finalised at end (atomic replace)
-        files.jsonl              # append-only: one row per file outcome
-        journal.jsonl            # append-only: the install journal (apply only)
-        proposal.txt             # the exact text the user approved (confirm mode)
+        run.json                 # run summary, atomically finalized
+        files.jsonl              # append-only file outcomes
+        journal.jsonl            # install and recovery journal, when applicable
+        in-flight.json           # temporary marker for the current file
     plans/
-      <plan_id>.json             # immutable once written
-      log.jsonl                  # append-only: plan lifecycle (used / superseded)
-    eligibility.jsonl            # append-only cache with periodic compaction
-    last-compression.json        # atomic replace: canonical root → when it was last compressed
-    locks/
-      run.lock                   # created exclusively; holds pid + start-time discriminator
-  logs/
-    auto-tzim.log                # JSONL, rotated by size
+      <plan_id>.json             # immutable saved candidate plan
+    staging/
+      <run_id>/                  # private working copies and install reservations
+    eligibility.jsonl            # cached outcomes, compacted by the writer
+    last-compression.json        # per-root cooldown state
+    paused                       # present while future apply runs are paused
+  locks/
+    config.lock                  # kernel lock and holder diagnostics
+    run.lock                     # kernel lock and holder diagnostics
 ```
 
-Every file above is `0600`, every directory `0700`, where the platform supports it.
+New state files and private directories are created with restrictive Unix permissions. The intended schema marker, saved proposal, plan lifecycle log and rotated diagnostic log described by the broader contract are pending.
 
 ## 2. The three primitives
 
@@ -63,12 +62,9 @@ Used for `files.jsonl`, `journal.jsonl`, `log.jsonl` and `eligibility.jsonl`. Ap
 crash can damage **at most the last line**, and a reader can detect that by one rule — a line that is not valid JSON is
 treated as an incomplete trailing write, reported in `--json` as `tail_recovered: true`, and never rewritten.
 
-### 2.3 `create_exclusive(path, bytes)`
+### 2.3 Kernel locks and exclusive creation
 
-`OpenOptions::new().create_new(true)` — the kernel guarantees that exactly one process succeeds. Used **only** for the run
-lock. The consequence, stated plainly: a lock left by a killed process stays on disk. That is intentional — the
-specification forbids automatic stealing (see §5) — so a stale lock is *reported*, with the pid and start time in it, and
-a human decides.
+Both config and run locks use `File::try_lock()` (D-53). The diagnostic file persists and the kernel releases its lock when the holder exits. Exclusive creation is also used for separate run directories' files and temporary records to detect collisions.
 
 ## 3. What each file contains
 

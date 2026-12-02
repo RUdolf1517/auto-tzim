@@ -1,8 +1,6 @@
 # Command-line interface
 
-> **Status: specification, no implementation.** The commands come from `SPEC.md` §8, the exit-code contract from charter
-> v0.2 §16 P-03, and the JSON field names from decision D-16. A coder implements this page as written or brings a
-> decision — fields and codes are not invented in code.
+> **Implementation status.** This page defines the v0.1 CLI contract. The development branch supports path-first apply, `scan`, `run`, `doctor`, `status`, `history`, `pause`, `resume`, `config validate` and folder management. The separate `logs` command, folder JSON output, per-run profile overrides and the full exit-precedence matrix are pending. Use `--help` for the arguments accepted by your build.
 > Related: [config](config.md) · [safety](safety.md) · [state](state.md) · [conflicts between the two specifications](spec/CONFLICTS.md)
 
 ```text
@@ -244,7 +242,7 @@ installed, every planned file reported `skipped_by_user`, one history row marked
 2. copy it into `AUTO_TZIM_HOME/staging/<run_id>/` and `fsync`;
 3. invoke `tzim` on **the copy** — argv array, stdin on `/dev/null`, no PTY, per-file timeout;
 4. accept the result only on exit `0`, `status == optimized` and a smaller size; record the SHA-256;
-5. install: `rename(original → .auto-tzim-old-<run>-<n>)`, `rename(staged → original)`, `fsync(directory)`,
+5. install: move the original to `.auto-tzim-old-<run>-<n>`, publish a hard link to the staged copy at the original path, sync the directory,
    `unlink(.auto-tzim-old-…)` — journaled before each step.
 
 Whether `tzim` changes a file is entirely its decision; our job is to record the verdict, delete an original only after

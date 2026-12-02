@@ -1,22 +1,28 @@
 # Roadmap
 
-> **Status: specification, no implementation.** No version has shipped. v0.1 is defined in detail and blocked on nothing
-> but the work itself; v0.2 and later are commitments of *direction*, not of scope — each one gets its own issue set and
-> its own acceptance matrix before a line of it is written.
+> **Development status.** The AT-05 apply pipeline and part of AT-06 CLI are available on the development branch. AT-05 and AT-06 acceptance remain open. AT-08 covers end-to-end verification with a pinned real binary, and AT-09 covers release readiness. Later versions describe intended direction.
 > Related: [releases](releases.md) · [cli](cli.md) · [update](update.md) · [manager roadmap](manager/ROADMAP-ISSUES.md)
 
 The order is chosen by **risk**, not by user demand: first prove that nothing can escape the plan, then let it run without
 a person watching, then let it touch the binary it depends on, and only then put a GUI in front of it. Every version adds
 exactly one new way to do damage, and that way is the thing tested before the version ships.
 
-## 1. The versions at a glance
+## 1. Project milestones and component versions
 
-| Version | One sentence | New risk it introduces | Gate |
+| Component | Version track | First project milestone |
+| --- | --- | --- |
+| CLI (`auto-tzim`) | `0.1.0` in the current manifest. CLI releases follow their own version history. | v0.1 |
+| Terminal UI (`auto-tzim-tui`, Ratatui) | Planned initial version `0.1.0`. Later TUI releases are versioned independently of the CLI. | v0.2 |
+| Desktop GUI (`auto-tzim-gui`, `eframe` / `egui`) | Initial package version is undecided. | v0.4 |
+
+The v0.1–v0.4 labels below identify project milestones. Release notes for each interface should state the compatible core and state schema versions.
+
+| Project milestone | Scope | New risk it introduces | Gate |
 | --- | --- | --- | --- |
 | **v0.1** | A person points it at one folder, reads a plan, approves it, and gets smaller files | none yet — nothing runs without a person | 17 acceptance rows, 23 invariants at one final SHA, macOS + Linux |
 | **v0.2** | It runs on a timer, a TUI shows what it did, and it tells you when `tzim` has a new version | it acts while nobody is watching | no overlapping runs, forced-schedule test on both platforms, no socket outside one documented request |
 | **v0.3** | It updates both binaries — `tzim` and itself — in either of two modes: ask first, or don't | it replaces the binary its own safety depends on, and then its own code | a real in-place upgrade of each, verified by version, hash, `doctor` and a smoke run, plus a revert that is a tested path |
-| **v0.4** | A Qt window over the same core | a second front door that can drift from the first | the GUI contains no discovery, subprocess or updater code |
+| **v0.4** | A desktop window over the same core | a second front door that can drift from the first | the GUI contains no discovery, subprocess or updater code |
 | **v1.0** | The contract stops moving | users' automation starts depending on names we can no longer change | two consecutive minors with no contract change, no open Medium finding |
 
 A patch release (`0.x.y`) only fixes defects and never changes a documented status, exit code, default or field. Under
@@ -54,7 +60,7 @@ documented exit code produced by a real command. No unresolved Critical or High 
 **What would stop it:** a data-safety defect in the install path; a `tzim` contract change that invalidates the accepted
 window; or evidence that the staged copy cannot be made crash-safe on a supported filesystem.
 
-## 3. v0.2 — unattended: scheduler, TUI, and the one request
+## 3. Project milestone v0.2 — scheduler, TUI 0.1.0, and update notifications
 
 **A user gets:** a folder that is optimized on a schedule without being asked, a terminal interface that shows the plan,
 the argv and the history, and a notification when `tzim` itself has a newer release.
@@ -73,7 +79,7 @@ the argv and the history, and a notification when `tzim` itself has a newer rele
 - `--jobs` may leave the config and become a real flag **only** if per-file isolation is proven under concurrency; until
   then it stays rejected.
 
-**Out of scope:** anything that modifies `tzim`'s binary; Qt; Windows; battery or network-aware policies (allowed later,
+**Out of scope:** anything that modifies `tzim`'s binary; the desktop GUI; Windows; battery or network-aware policies (allowed later,
 never changing safety semantics).
 
 **Gate.** No overlapping runs under a forced schedule, proven by a test that compresses time rather than by a manual run;
@@ -128,11 +134,11 @@ user installed by other means; `auto-tzim` updating `tzim` while `tzim` updates 
 **What would stop it:** a target platform where the installer cannot be driven non-interactively and idempotently — then
 that platform ships "detect and tell the user" instead of "perform", as v0.2 does.
 
-## 5. v0.4 — Qt GUI: a second front door
+## 5. Project milestone v0.4 — desktop GUI with `eframe` / `egui`
 
-**A user gets:** native folder pickers, a preview of the plan, status and history tables, and pause/scheduler controls.
+**A user gets:** native folder pickers, a preview of the plan, status and history tables, and pause/scheduler controls. Risky changes require a confirmation with **No** selected by default.
 
-**In scope.** A **separate binary in its own package** (`auto-tzim-qt`, D-34), built on the same core crate. It ships
+**In scope.** A **separate binary in its own package** (`auto-tzim-gui`, D-34), built on the same core crate. It ships
 without the CLI and without the TUI: a user who wants only the window downloads only the window. Packaging, signing,
 notarisation and sandbox entitlements are documented before the release, not after; the GUI does not start itself after
 installation and needs no administrator rights.

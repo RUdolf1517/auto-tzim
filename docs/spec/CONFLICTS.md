@@ -1,5 +1,7 @@
 # Specification conflicts, and which text wins
 
+**Desktop GUI stack update.** Use `eframe` / `egui` and the package name `auto-tzim-gui` for milestone v0.4. This supersedes Qt and PySide6 in the pinned specifications and the historical Rust migration notes below. See the [current desktop roadmap](../roadmap.md#5-project-milestone-v04--desktop-gui-with-eframe--egui).
+
 Date: 2026-10-29. Two documents define this project: the technical specification `SPEC.md` (version 0.1) and the
 manager charter `MANAGER-SPEC.md` (version 0.2, whose §16 decided findings P-01…P-03). They were written at different
 times, so in five places they do not say the same thing. A coder must not have to guess, and a reviewer must not have to

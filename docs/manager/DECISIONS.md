@@ -1,5 +1,7 @@
 # Decision log
 
+**Desktop GUI stack update.** The project now plans `eframe` / `egui` for the separate `auto-tzim-gui` package at milestone v0.4. This supersedes the Qt, `cxx-qt` and `auto-tzim-qt` selections below. D-34 still governs separate distribution and reuse of `auto-tzim-core`.
+
 States: **adopted** (binding on the implementation, from the owner's charter v0.2 of 2026-10-29 or from a manager
 decision the owner has not overridden), **proposed** (a default written down so that the first coder does not have to
 invent it; the owner may change it without cost), **superseded**.

@@ -1,7 +1,6 @@
 # Dependencies
 
-> **Status: specification, no implementation.** Nothing is built yet; this page records what the MVP intends to depend on
-> and what it refuses to depend on.
+> **Implementation status.** The direct runtime dependencies below are taken from the workspace manifests.
 > Related: [architecture](architecture.md) · [privacy](privacy.md) · [releases](releases.md) · [THIRD-PARTY](../THIRD-PARTY.md)
 
 The rule: **the standard library first, and a new crate needs a sentence explaining what it does that `std` does not.** A
@@ -14,18 +13,13 @@ could arrive through the environment — which is the property this page is buil
 
 ## 1. Runtime — the shipped binary
 
-| Crate | Why | What `std` cannot do | Refused alternative |
-| --- | --- | --- | --- |
-| `signal-hook` (iterator) | deliver SIGINT and SIGTERM to the apply runner | no signal-handler API in `std` | local unsafe signal registration. The C feature stays disabled |
-| `clap` (derive) | argv parsing, help text, `--` handling | no argument parser in `std`; hand-rolling one is how a flag like `--json` becomes a filename | a hand-written parser; a shell wrapper |
-| `serde` + `toml` | the documented TOML config, strict schema, unknown fields rejected | no TOML reader in `std` | a hand-written TOML parser — a correctness risk in the one file that decides what may be touched |
-| `serde_json` | the documented NDJSON output | no JSON in `std`; string-building JSON is how output becomes unparseable | manual `format!` construction |
-| `sha2` | binary identity, record hashes | no SHA-256 in `std` | shelling out to `shasum`/`sha256sum` — a shell dependency and a locale hazard |
-| `thiserror` | typed errors that map to exit codes | `std` gives no derive; without typed errors the exit-code contract becomes string matching | `anyhow` everywhere (an opaque error is not a code) |
+| Dependency | Purpose |
+| --- | --- |
+| `clap` | Typed command-line parsing and generated help |
+| `serde` and `toml` | Config decoding, validation and output |
+| `signal-hook` | Listen for SIGINT and SIGTERM during apply. The C feature is disabled. |
 
-That is the entire runtime set: **six** crates, all of them boring, none of them capable of opening a socket — and **not one
-line of C**. State and history are plain files written with `std` alone (D-35), so the build has no C toolchain in it at
-all, which is also what makes a static musl binary reproducible on a machine that has nothing installed.
+JSON parsing and SHA-256 are implemented in the core crate. Runtime utilities are invoked directly by absolute path for free-space checks and signal delivery. See `Cargo.lock` and `deny.toml` for the resolved versions and allowlist.
 
 **Not a runtime dependency, deliberately invoked:** `tzim`. It is a separate MIT-licensed executable the user installs; we
 run it as a child process and never link, vendor or import it. That process boundary is the licence boundary.
@@ -84,14 +78,12 @@ reproduce without installing a language runtime.
 | Crate | Stage | Why then |
 | --- | --- | --- |
 | `ratatui` + `crossterm` | v0.2 | the TUI, as a **separate binary** (`auto-tzim-tui`), never a mode of the CLI (D-34) |
-| `cxx-qt` | v0.4 | the Qt app, as a **separate binary and its own package** (`auto-tzim-qt`), linking `auto-tzim-core` (D-34) |
+| [`eframe` / `egui`](https://github.com/emilk/egui) | v0.4 | the desktop GUI, as a **separate binary and its own package** (`auto-tzim-gui`), linking `auto-tzim-core` (D-34) |
 
 Both stay outside the MVP on purpose: a front door that becomes a mandatory dependency of the CLI is a regression in the
 only thing this tool promises — being a small, auditable orchestrator.
 
-The Qt artifact is the one place where Rust costs something visible: it needs a Qt runtime and a packaging story that
-`PySide6` would have given for free. D-34 answers that by separating the artifact rather than by pretending the cost is
-small.
+Select and pin the GUI dependency versions when the desktop stage starts. Verify Rust toolchain compatibility, platform features and packaging on macOS and Linux.
 
 ## 4. Pinning and verification
 

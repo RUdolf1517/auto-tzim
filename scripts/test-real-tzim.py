@@ -92,6 +92,22 @@ def records(output):
     return [json.loads(line) for line in output.splitlines()]
 
 
+def snapshot(root):
+    entries = {}
+    for path in [root, *sorted(root.rglob("*"))]:
+        meta = path.lstat()
+        if path.is_symlink():
+            content = os.readlink(path)
+        elif path.is_file():
+            content = hashlib.sha256(path.read_bytes()).hexdigest()
+        else:
+            content = None
+        entries[str(path.relative_to(root))] = (
+            meta.st_dev, meta.st_ino, meta.st_mode, meta.st_size, meta.st_nlink, meta.st_mtime_ns, content,
+        )
+    return entries
+
+
 def check_interrupt(directory, binary):
     image = directory / "interrupt.png"
     original = png_fixture(4096)
@@ -169,16 +185,32 @@ def exercise(directory, binary, auto):
     for path in (image, text):
         os.utime(path, (old, old))
 
-    plan = records(execute(auto, "scan", targets, "--json", env=env))[-1]
-    assert plan["type"] == "plan" and plan["candidates"] == 2, plan
-    assert calls.read_text().splitlines() == ["--version", "--capabilities"]
-    assert image.read_bytes() == original and text.read_bytes() == unsupported
+    excluded = targets / ".hidden.txt"
+    excluded.write_bytes(b"hidden fixture")
+    linked_source = directory / "linked-source.png"
+    linked_source.write_bytes(original)
+    hardlink = targets / "hardlink.png"
+    hardlink.hardlink_to(linked_source)
+    symlink = targets / "symlink.png"
+    symlink.symlink_to(linked_source)
+    protected = {str(path.relative_to(targets)) for path in (excluded, hardlink, symlink, text)}
 
-    calls.write_text("")
-    dry_run = records(execute(auto, targets, "--dry-run", "--json", env=env))[-1]
-    assert dry_run["plan_hash"] == plan["plan_hash"], dry_run
-    assert calls.read_text().splitlines() == ["--version", "--capabilities"]
-    assert image.read_bytes() == original and text.read_bytes() == unsupported
+    targets.chmod(0o500)
+    try:
+        assert not os.access(targets, os.W_OK), "preview fixture must be non-writable"
+        before = snapshot(targets)
+        plan = records(execute(auto, "scan", targets, "--json", env=env))[-1]
+        assert plan["type"] == "plan" and plan["candidates"] == 2, plan
+        assert calls.read_text().splitlines() == ["--version", "--capabilities"]
+        assert snapshot(targets) == before
+
+        calls.write_text("")
+        dry_run = records(execute(auto, targets, "--dry-run", "--json", env=env))[-1]
+        assert dry_run["plan_hash"] == plan["plan_hash"], dry_run
+        assert calls.read_text().splitlines() == ["--version", "--capabilities"]
+        assert snapshot(targets) == before
+    finally:
+        targets.chmod(0o700)
 
     calls.write_text("")
     run = records(execute(auto, "run", targets, "--auto", "--plan", plan["plan_id"], "--json", env=env))
@@ -191,8 +223,12 @@ def exercise(directory, binary, auto):
         assert invocation.startswith("--json -- "), invocation
         assert Path(invocation.removeprefix("--json -- ")).is_relative_to(state / "state/staging"), invocation
     assert image.stat().st_size < len(original) and text.read_bytes() == unsupported
-    assert set(targets.iterdir()) == {image, text}
-    print(f"PNG: {len(original)} -> {image.stat().st_size} bytes; unsupported bytes unchanged")
+    after = snapshot(targets)
+    assert after.keys() == before.keys(), (before.keys(), after.keys())
+    assert all(after[path] == before[path] for path in protected), after
+    assert linked_source.read_bytes() == original
+    print(f"PNG: {len(original)} -> {image.stat().st_size} bytes; "
+          "unsupported, hidden, hard-linked and symlink entries unchanged")
 
 
 def main():

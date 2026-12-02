@@ -66,6 +66,15 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Read local apply diagnostics.
+    Logs {
+        #[arg(long)]
+        folder: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Validate the configuration.
     Config {
         #[command(subcommand)]
@@ -599,6 +608,27 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
         return Ok(0);
     }
 
+    if let Command::Logs {
+        folder,
+        limit,
+        json,
+    } = &cli.command
+    {
+        use auto_tzim_core::{history, logs};
+        let directory = config::config_path()?.with_file_name("logs");
+        let internal = |error: std::io::Error| ConfigError::Internal(format!("logs: {error}"));
+        let lines = logs::list(&directory, folder.as_deref(), *limit).map_err(internal)?;
+        if *json {
+            let lines = history::encode_value(&auto_tzim_core::json::Value::Array(lines));
+            println!("{{\"schema\":1,\"type\":\"log\",\"lines\":{lines}}}");
+        } else {
+            for line in lines {
+                println!("{}", logs::summary(&line).map_err(internal)?);
+            }
+        }
+        return Ok(0);
+    }
+
     if let Command::History {
         folder,
         status,
@@ -694,6 +724,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
     match cli.command {
         Command::Doctor { .. }
         | Command::History { .. }
+        | Command::Logs { .. }
         | Command::Status { .. }
         | Command::Pause { .. }
         | Command::Resume { .. } => {
@@ -968,6 +999,12 @@ fn apply_folders(
     let internal = |error: std::io::Error| ConfigError::Internal(error.to_string());
 
     let state = plans_dir.parent().expect("plans directory has a parent");
+    let log_dir = state.with_file_name("logs");
+    let log = |folder: &str, event: &str, message: &str| {
+        if let Err(error) = auto_tzim_core::logs::record(&log_dir, Some(folder), event, message) {
+            eprintln!("diagnostic log: {error}");
+        }
+    };
     if let Some(id) = plan_id {
         let stale = || ConfigError::TreeChanged("stale_plan: scan the folder again".into());
         if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -1032,13 +1069,27 @@ fn apply_folders(
             Duration::from_secs(u64::from(*timeout)),
             &signals.cancellation,
         )
-        .map_err(|error| ConfigError::Internal(format!("apply: {error:?}")))?;
+        .map_err(|error| {
+            let message = format!("apply: {error:?}");
+            log(folder, "apply_error", &message);
+            ConfigError::Internal(message)
+        })?;
+        log(
+            folder,
+            if declined { "declined" } else { "run_finished" },
+            &format!("run {} exited {}", outcome.run_id, outcome.exit_code),
+        );
+
         if json {
             history::write_run_json(state, &outcome.run_id, std::io::stdout().lock())
                 .map_err(internal)?;
         }
         for recovery in outcome.recovered {
-            eprintln!("recovered run {}: {:?}", recovery.id, recovery.outcomes);
+            let message = format!("recovered run {}: {:?}", recovery.id, recovery.outcomes);
+            if let Err(error) = auto_tzim_core::logs::record(&log_dir, None, "recovery", &message) {
+                eprintln!("diagnostic log: {error}");
+            }
+            eprintln!("{message}");
         }
         if outcome.exit_code != 0 {
             code = i32::from(outcome.exit_code);
@@ -1083,6 +1134,7 @@ fn main() {
             && arg != "run"
             && arg != "doctor"
             && arg != "history"
+            && arg != "logs"
             && arg != "status"
             && arg != "pause"
             && arg != "resume"

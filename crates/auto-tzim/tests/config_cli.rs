@@ -2760,3 +2760,40 @@ fn doctor_resolves_default_tzim_on_path() {
     assert_eq!(missing.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("tzim not found on PATH"));
 }
+
+#[test]
+fn logs_filters_local_apply_events_and_emits_one_json_object() {
+    use auto_tzim_core::json::{self, Value};
+
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let run = |args: &[&str]| {
+        let output = s.run(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let read = |folder: &str| {
+        let output = run(&["logs", "--folder", folder, "--limit", "1", "--json"]);
+        let record = json::parse(&output.stdout).unwrap();
+        assert_eq!(record.member("type").unwrap(), &Value::String("log".into()));
+        let Value::Array(lines) = record.member("lines").unwrap() else {
+            panic!("expected diagnostics");
+        };
+        lines.clone()
+    };
+    assert!(read("diagnostic").is_empty());
+    let root = s.folder("diagnostic");
+    run(&[root.to_str().unwrap(), "--auto", "--name", "diagnostic"]);
+    let lines = read("DIAGNOSTIC");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines[0].member("event").unwrap(),
+        &Value::String("run_finished".into())
+    );
+    assert!(read("different").is_empty());
+    assert!(String::from_utf8_lossy(&run(&["logs"]).stdout).contains("run_finished"));
+}

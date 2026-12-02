@@ -1,6 +1,6 @@
 # Command-line interface
 
-> **Implementation status.** This page defines the v0.1 CLI contract. The development branch supports path-first apply, `scan`, `run`, `doctor`, `status`, `history`, `pause`, `resume`, `config validate` and folder management. The separate `logs` command and the full exit-precedence matrix are pending. Use `--help` for the arguments accepted by your build.
+> **Implementation status.** This page defines the v0.1 CLI contract. The development branch supports path-first apply, `scan`, `run`, `doctor`, `status`, `history`, `logs`, `pause`, `resume`, `config validate` and folder management. The full exit-precedence matrix is pending. Use `--help` for the arguments accepted by your build.
 > Related: [config](config.md) · [safety](safety.md) · [state](state.md) · [conflicts between the two specifications](spec/CONFLICTS.md)
 
 ```text
@@ -263,7 +263,7 @@ known, the `tzim` version and binary hash, and — for `skipped_by_tzim` and `fa
 
 ### 2.9 `logs [--folder NAME] [--limit N]`
 
-The structured local log, rendered for humans; with `--json`, the raw JSONL objects.
+Shows local apply diagnostics in chronological order, including finished runs, application errors and recovery. The default limit is 50. `--folder` matches the recorded profile name case-insensitively. `--json` returns the selected events in one `lines` array.
 
 ### 2.10 `pause`, `resume`
 

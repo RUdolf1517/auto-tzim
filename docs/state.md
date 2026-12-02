@@ -35,7 +35,7 @@ $AUTO_TZIM_HOME/
     run.lock                     # kernel lock and holder diagnostics
 ```
 
-New state files and private directories are created with restrictive Unix permissions. The intended schema marker, saved proposal, plan lifecycle log and rotated diagnostic log described by the broader contract are pending.
+New state files and private directories are created with restrictive Unix permissions. The intended schema marker, saved proposal and plan lifecycle log are pending. Apply diagnostics live in `logs/auto-tzim.log` beside `config.toml`, with one rotated sibling. Each file is capped at 1 MiB. The reader shows the last 30 days of events.
 
 ## 2. The three primitives
 

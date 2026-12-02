@@ -3080,3 +3080,46 @@ fn apply_retains_selected_plan_and_prunes_only_expired_application_records() {
     assert!(!recent_plan.exists());
     assert_eq!(fs::read(user_file).unwrap(), b"user data");
 }
+
+#[test]
+fn color_applies_only_to_human_status_labels() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("color");
+    let file = folder.join("image.png");
+    fs::write(&file, b"fixture").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(SystemTime::now() - std::time::Duration::from_secs(120))
+        .unwrap();
+    let path = folder.to_str().unwrap();
+    let with_color = |args: &[&str], vars: &[(&str, &str)]| {
+        let output = s.run_scenario(args, vars);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout.contains(&0x1b)
+    };
+    assert!(with_color(&["--color", "always", "scan", path], &[]));
+    assert!(!with_color(
+        &["scan", path, "--color", "always", "--json"],
+        &[]
+    ));
+    assert!(!with_color(
+        &[path, "--dry-run", "--no-color"],
+        &[("CLICOLOR_FORCE", "1")]
+    ));
+    assert!(with_color(
+        &["scan", path],
+        &[("NO_COLOR", ""), ("CLICOLOR_FORCE", "1")]
+    ));
+    assert!(!with_color(
+        &["scan", path],
+        &[("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")]
+    ));
+    assert!(!with_color(&["scan", path], &[("CLICOLOR_FORCE", "0")]));
+}

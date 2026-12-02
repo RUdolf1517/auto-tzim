@@ -127,7 +127,7 @@ Both exist; they are unrelated, and neither implies the other.
 | --- | --- | --- |
 | `--json` | off | typed NDJSON on stdout (§3); implies non-interactive behaviour and no progress line |
 | `-q, --quiet` | off | for `scan` and `run`, suppress human stdout. Confirmation, errors and requested JSON remain available |
-| `--no-color` / `--color <WHEN>` | `auto` | `auto` honours `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `TERM=dumb` and the terminal test; `--json` is never coloured |
+| `--no-color` / `--color auto\|always\|never` | `auto` | Colour status labels in plans, proposals and history. Auto honours `NO_COLOR`, `CLICOLOR_FORCE`, `CLICOLOR=0`, `TERM=dumb` and terminal detection. JSON stays plain |
 | `--no-progress` | off | suppress per-file progress during interactive apply |
 | `-h, --help`, `-V, --version` | — | stdout, exit `0` |
 

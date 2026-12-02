@@ -11,6 +11,11 @@ pub fn plan(plan: &crate::planner::Plan) -> String {
 
 /// Render a plan, optionally omitting diagnostics already emitted in this batch.
 pub fn plan_with_diagnostics(plan: &crate::planner::Plan, diagnostics: bool) -> String {
+    plan_with_colors(plan, diagnostics, false)
+}
+
+/// Render a plan with optional terminal emphasis on outcome labels.
+pub fn plan_with_colors(plan: &crate::planner::Plan, diagnostics: bool, color: bool) -> String {
     use crate::planner::{base64, json_string};
     use std::os::unix::ffi::OsStrExt;
     let mut text = String::new();
@@ -20,6 +25,7 @@ pub fn plan_with_diagnostics(plan: &crate::planner::Plan, diagnostics: bool) -> 
         "root: {root}\nplan id: {}\nplan hash: {}",
         plan.id, plan.hash
     );
+    let planned = status_label("planned", color);
     for row in &plan.rows {
         let path = json_string(&row.candidate.path.to_string_lossy());
         let raw = base64(row.candidate.path.as_os_str().as_bytes());
@@ -32,15 +38,16 @@ pub fn plan_with_diagnostics(plan: &crate::planner::Plan, diagnostics: bool) -> 
             .join(", ");
         let _ = writeln!(
             text,
-            "planned {path} path_raw_b64={raw} size={} dev={} ino={} mtime_ns={} argv=[{argv}]",
+            "{planned} {path} path_raw_b64={raw} size={} dev={} ino={} mtime_ns={} argv=[{argv}]",
             id.size, id.dev, id.ino, id.mtime_ns
         );
     }
+    let skipped = status_label("skipped", color);
     for skip in &plan.discovery.skipped {
         let path = json_string(&skip.path.to_string_lossy());
         let reason = json_string(&skip.reason);
         let raw = base64(skip.path.as_os_str().as_bytes());
-        let _ = writeln!(text, "skipped {path} path_raw_b64={raw} reason={reason}");
+        let _ = writeln!(text, "{skipped} {path} path_raw_b64={raw} reason={reason}");
     }
     if diagnostics {
         for diagnostic in &plan.discovery.diagnostics {
@@ -49,6 +56,24 @@ pub fn plan_with_diagnostics(plan: &crate::planner::Plan, diagnostics: bool) -> 
     }
     text.push_str(&scope(&plan.discovery));
     text
+}
+
+pub(crate) fn status_label(status: &str, color: bool) -> String {
+    let escaped = status.escape_debug();
+    let code = match status {
+        "planned" => "36",
+        "optimized" => "32",
+        "already_optimal" => "2",
+        "failed" | "interrupted" | "incompatible_tzim" => "31",
+        "skipped" | "hardlink_skip" => "33",
+        other if other.starts_with("skipped_") => "33",
+        _ => return escaped.to_string(),
+    };
+    if color {
+        format!("\x1b[{code}m{escaped}\x1b[0m")
+    } else {
+        escaped.to_string()
+    }
 }
 
 /// Summarize the actual walk, without predicting outcomes of a future apply.

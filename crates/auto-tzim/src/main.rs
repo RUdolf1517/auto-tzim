@@ -10,8 +10,42 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(version = auto_tzim_core::VERSION, disable_help_subcommand = true)]
 struct Cli {
+    #[arg(long, global = true, value_enum, conflicts_with = "no_color")]
+    color: Option<ColorWhen>,
+    #[arg(long, global = true)]
+    no_color: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ColorWhen {
+    Auto,
+    Always,
+    Never,
+}
+
+impl ColorWhen {
+    fn enabled(self, terminal: bool) -> bool {
+        let set =
+            |key| std::env::var_os(key).is_some_and(|value| !value.is_empty() && value != "0");
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Auto => {
+                if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+                    false
+                } else if set("CLICOLOR_FORCE") {
+                    true
+                } else {
+                    terminal
+                        && std::env::var_os("TERM").as_deref() != Some(std::ffi::OsStr::new("dumb"))
+                        && std::env::var_os("CLICOLOR").as_deref()
+                            != Some(std::ffi::OsStr::new("0"))
+                }
+            }
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -355,6 +389,14 @@ fn inspect_state(state: &std::path::Path) -> Result<String, ConfigError> {
 }
 
 fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
+    use std::io::IsTerminal;
+    let color = if cli.no_color {
+        ColorWhen::Never
+    } else {
+        cli.color.unwrap_or(ColorWhen::Auto)
+    };
+    let stdout_color = color.enabled(std::io::stdout().is_terminal());
+
     let processing = match &cli.command {
         Command::Scan(inputs) => Some(("scan", inputs, None, None, 0, false)),
         Command::Run {
@@ -559,6 +601,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
                     json: options.json,
                     quiet: options.quiet,
                     no_progress: options.no_progress,
+                    color,
                     plan_id,
                     cooldown_hours,
                     state_retention_days: settings.installation.state_retention_days,
@@ -579,7 +622,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
             } else if !options.quiet {
                 print!(
                     "{}",
-                    auto_tzim_core::summary::plan_with_diagnostics(plan, !reported_temp)
+                    auto_tzim_core::summary::plan_with_colors(plan, !reported_temp, stdout_color)
                 );
             }
             reported_temp |= !plan.discovery.diagnostics.is_empty();
@@ -708,7 +751,7 @@ fn execute(cli: Cli, matches: &clap::ArgMatches) -> Result<i32, ConfigError> {
             writeln!(stdout, "]}}").map_err(internal)?;
         } else {
             for row in rows {
-                println!("{}", row.summary().map_err(internal)?);
+                println!("{}", row.summary(stdout_color).map_err(internal)?);
             }
         }
         return Ok(0);
@@ -1020,6 +1063,7 @@ struct ApplyOptions<'a> {
     json: bool,
     quiet: bool,
     no_progress: bool,
+    color: ColorWhen,
     plan_id: Option<&'a str>,
     cooldown_hours: u32,
     state_retention_days: u32,
@@ -1039,6 +1083,7 @@ fn apply_folders(
         json,
         quiet,
         no_progress,
+        color,
         plan_id,
         cooldown_hours,
         state_retention_days,
@@ -1065,7 +1110,7 @@ fn apply_folders(
     let proposal = matches!(mode, RunMode::Confirm).then(|| {
         let mut text = String::new();
         for plan in &plans {
-            text.push_str(&auto_tzim_core::summary::plan_with_diagnostics(plan, true));
+            text.push_str(&auto_tzim_core::summary::plan_with_colors(plan, true, color.enabled(std::io::stderr().is_terminal())));
         }
         text.push_str("Originals will be deleted after each replacement is verified. There is no undo.\nContinue? [y/N] ");
         text

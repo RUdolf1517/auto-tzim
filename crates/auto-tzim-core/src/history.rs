@@ -697,9 +697,10 @@ impl HistoryRow {
         )
     }
 
-    pub fn summary(&self) -> io::Result<String> {
+    pub fn summary(&self, color: bool) -> io::Result<String> {
         let path = string_field(&self.outcome, "relative_path")?;
         let status = string_field(&self.outcome, "status")?;
+        let status = crate::summary::status_label(status, color);
         let mut result = format!("{} {status}", json_string(path));
         for (key, label) in [
             ("before", "before"),

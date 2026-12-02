@@ -287,6 +287,11 @@ def exercise(directory, binary, auto):
         assert (b'[1/1] "image.png"' in screen) == (name == "visible"), screen
         assert image.stat().st_size < len(original)
 
+    history = execute(auto, "history", "--status", "optimized", "--color", "always", env=env)
+    assert "\x1b[32moptimized\x1b[0m" in history, history
+    machine = execute(auto, "history", "--status", "optimized", "--color", "always", "--json", env=env)
+    assert "\x1b" not in machine and len(json.loads(machine)["rows"]) >= 1
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

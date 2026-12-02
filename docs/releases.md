@@ -33,6 +33,14 @@ The CLI and TUI have separate release versions. The CLI package is currently `0.
 Release notes state: the version, the supported `tzim` versions, the platforms actually tested, any change to defaults,
 and any change to the network surface.
 
+Run **CLI release build** on the candidate commit and download the `auto-tzim-cli-release` workflow artifact. The
+workflow also runs on `v*` tags. It builds for all four release targets with the pinned Rust toolchain, checks that
+the Linux executables are statically linked, and runs `auto-tzim --version` from each extracted archive on its
+target platform. The combined artifact contains the four executables, four archives, and `SHA256SUMS`.
+
+Verify the downloaded files with `shasum -a 256 -c SHA256SUMS` before uploading them to a GitHub release. The
+archives preserve the executable bit and include `LICENSE`. For a standalone binary, run `chmod +x` before use.
+
 **Publication order is mandatory.** `auto-tzim` depends on `auto-tzim-core` by version, so the core is published
 **first** and the CLI second. This is not a preference: before the core exists on the registry, packaging the CLI fails
 with `no matching package named auto-tzim-core found`, which is why packaging is a release step and not a CI gate

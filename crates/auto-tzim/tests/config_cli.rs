@@ -2125,6 +2125,10 @@ case "$3" in
     printf 'called\n' >> "$0.invocations"
     printf '%s\n' '{{"type":"file","status":"failed","reason_code":"verify_failed","note":null,"before":8,"after":8,"saved":0,"error":{{"kind":"verify","message":"fixture verification failed"}}}}' '{{"type":"summary","schema":2,"files":1,"optimized":0,"would_optimize":0,"already_optimal":0,"unsupported":0,"skipped":0,"failed":1,"before":8,"after":8,"saved":0,"dry_run":false,"strip_metadata":false}}'
     exit 4 ;;
+  */state/staging/*/unexpected.png)
+    exit 8 ;;
+  */state/staging/*/missing-report.png)
+    exit 1 ;;
   */state/staging/*/wait.png)
     printf ready > "$3.ready"
     exec /bin/sleep 60 ;;
@@ -2396,6 +2400,7 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
     assert!(history.status.success());
     let stdout = String::from_utf8(history.stdout).unwrap();
     assert!(stdout.contains(r#""tzim_status":"failed""#));
+    assert!(stdout.contains(r#""tzim_exit_code":4"#));
     assert!(stdout.contains(r#""reason":"verify_failed""#));
     assert!(stdout.contains(r#""tzim_error_kind":"verify""#));
     assert!(stdout.contains(r#""tzim_error_message":"fixture verification failed""#));
@@ -2406,6 +2411,32 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
         "called\n"
     );
     fs::remove_file(std::path::Path::new(root).join("broken.png")).unwrap();
+    for (name, code) in [("unexpected.png", 8), ("missing-report.png", 1)] {
+        let paths = [name, "zzz.png"].map(|name| std::path::Path::new(root).join(name));
+        for path in &paths {
+            fs::write(path, b"original").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(120))
+                .unwrap();
+        }
+        let failed = s.run(&[root, "--auto"]);
+        assert_eq!(failed.status.code(), Some(1));
+        let history = s.run(&["history", "--status", "failed", "--limit", "1", "--json"]);
+        let stdout = String::from_utf8(history.stdout).unwrap();
+        assert!(
+            history.status.success()
+                && stdout.contains(&format!(r#""relative_path":"{name}""#))
+                && stdout.contains(&format!(r#""tzim_exit_code":{code}"#)),
+            "{stdout}"
+        );
+        for path in paths {
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+            fs::remove_file(path).unwrap();
+        }
+    }
     let wait_file = std::path::Path::new(root).join("wait.png");
     let later_file = std::path::Path::new(root).join("zzz.png");
     for path in [&wait_file, &later_file] {
@@ -2467,6 +2498,7 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
         );
         let competing = s.run(&[root, "--auto"]);
         assert_eq!(competing.status.code(), Some(8));
+        assert_eq!(s.run(&[root, "--mode", "invalid"]).status.code(), Some(2));
         assert_eq!(s.run(&[root, "--mode", "confirm"]).status.code(), Some(8));
         let sent = Command::new("/bin/kill")
             .args([signal, &child.id().to_string()])

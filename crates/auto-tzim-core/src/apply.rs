@@ -520,12 +520,20 @@ pub fn apply_plan(
                         result.reason = Some("timeout".into());
                         result
                     }
-                    Err(error) => unapplied(row, "failed", Some(format!("{error:?}"))),
+                    Err(error) => {
+                        let mut result = unapplied(row, "failed", Some(format!("{error:?}")));
+                        if let ApplyError::Runner(RunError::Exit { status, .. }) = &error {
+                            result.tzim_exit_code = status.code();
+                            // An unrecognized or missing report still stops the plan.
+                            stopped_early = true;
+                        }
+                        result
+                    }
                 }
             };
             if outcome.status == "failed" {
                 exit_code = 1;
-                stopped_early = outcome.tzim_exit_code != Some(1);
+                stopped_early |= outcome.tzim_exit_code != Some(1);
             }
             outcome
         } else {

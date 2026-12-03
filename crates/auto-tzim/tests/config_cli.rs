@@ -2615,6 +2615,60 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
 }
 
 #[test]
+fn documented_commands_and_preflight_exit_codes() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("photos");
+    let root = folder.to_str().unwrap();
+    let assert_code = |args: &[&str], output: Output, expected| {
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        eprintln!("CLI_EXIT {args:?} code={expected}");
+    };
+    let commands: &[&[&str]] = &[
+        &["config", "validate"],
+        &["folder", "add", root],
+        &["folder", "list"],
+        &["folder", "show", "photos"],
+        &["folder", "edit", "photos", "--no-recursive"],
+        &["folder", "disable", "photos"],
+        &["folder", "enable", "photos"],
+        &["doctor"],
+        &["scan", root],
+        &["run", root, "--dry-run"],
+        &["run", root, "--auto"],
+        &["status"],
+        &["history"],
+        &["logs"],
+        &["folder", "remove", "photos"],
+        &["resume"],
+        &["pause"],
+    ];
+    for &args in commands {
+        assert_code(args, s.run(args), 0);
+    }
+
+    let apply = &["run", root, "--auto"];
+    let bad_binary = &[("AT04_VERSION", "tzim 0.17.0\n")];
+    assert_code(apply, s.run(apply), 6);
+    assert_code(apply, s.run_scenario(apply, bad_binary), 3);
+
+    let lock = auto_tzim_core::config::acquire_lock_file(&s.root.join("config/locks/run.lock"))
+        .unwrap();
+    assert_code(apply, s.run_scenario(apply, bad_binary), 8);
+    let bad_usage = &["run", root, "--mode", "invalid"];
+    assert_code(bad_usage, s.run(bad_usage), 2);
+
+    fs::write(s.root.join("config/state/schema.json"), b"invalid").unwrap();
+    assert_code(apply, s.run_scenario(apply, bad_binary), 7);
+    drop(lock);
+}
+
+#[test]
 fn pause_blocks_apply_but_allows_preview_and_resume() {
     let s = Sandbox::new();
     s.configure_tzim();

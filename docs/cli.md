@@ -193,8 +193,8 @@ once, up front. `--folder` may be repeated.
 
 Builds the plan and **starts no file-processing `tzim`**. Specifically:
 
-- runs discovery, stability and policy, and calls `tzim --version` once per run — in v0.1, once the adapter exists (AT-04);
-  until then a scan spawns **nothing at all**, which the AT-03 brief makes acceptance point 5;
+- runs discovery, stability and policy, and probes the adapter once per batch with `tzim --version` followed by
+  `tzim --capabilities`;
 - never passes a target path to `tzim`, never passes `--dry-run`, never passes `--formats` when `formats = []`;
 - writes nothing inside the target root and does not need write access there;
 - emits one `planned` row per candidate with path, size, identity, the policy decision and the argv a future apply would
@@ -290,20 +290,19 @@ Typed NDJSON, one value per line, on stdout, nothing else, `"schema": 1` in ever
 | `history` | one `{"type":"history","rows":[…]}` |
 | `logs` | one `{"type":"log","lines":[…]}` |
 
+Selected fields from doctor, scan and apply output:
+
 ```json
-{"schema":1,"type":"result","command":"doctor","tzim":{"path":"/usr/local/bin/tzim","realpath":"/usr/local/bin/tzim","sha256":"…","size":1048576,"version":"0.16.1","adapter":"tzim-0.16","capabilities_schema":1,"result_schema":2,"version_status":"supported"},"platform":{"os":"linux","arch":"x86_64","toolchain":"rustc 1.xx (pinned)"},"config":{"path":"…","schema":1,"folders":1},"state":{"path":"…","ok":true}}
-
-{"schema":1,"type":"file","folder":"01J…","plan_id":"…","path":"/Users/example/Pictures/project/a.png","relative_path":"a.png","status":"planned","policy":{"formats":"default","transforms":[],"reason":null},"identity":{"dev":1,"ino":42,"size":1258291,"mtime_ns":1690000000000000000},"argv":["tzim","--json","/Users/example/Pictures/project/a.png"]}
-
-{"schema":1,"type":"plan","plan_id":"…","plan_hash":"sha256:…","folder":"01J…","created":"2026-10-29T19:00:00Z","candidates":9,"excluded":4,"tzim":{"version":"0.16.1","sha256":"…"}}
-
-{"schema":1,"type":"run","run_id":"…","plan_id":"…","started":"2026-10-29T19:00:00Z","finished":"2026-10-29T19:02:11Z","counts":{"planned":9,"optimized":7,"already_optimal":1,"skipped_unsupported":1,"skipped_by_tzim":0,"skipped_policy":0,"skipped_unstable":0,"hardlink_skip":0,"failed":0,"interrupted":0},"binary":{"version":"0.16.1","sha256":"…"},"exit_code":0}
+{"schema":1,"type":"result","command":"doctor","tzim":{"version":"0.16.1","adapter":"tzim-0.16","capabilities_schema":1,"result_schema":2,"version_status":"supported"},"platform":{"os":"linux","arch":"x86_64"}}
+{"schema":1,"type":"file","folder":"photos","plan_id":"…","relative_path":"a.png","path_raw_b64":"YS5wbmc=","status":"planned","identity":{"dev":1,"ino":42,"size":1258291,"mtime_ns":1690000000000000000},"argv":["--","a.png"]}
+{"schema":1,"type":"plan","folder":"photos","plan_id":"…","plan_hash":"…","candidates":1,"excluded":0,"tzim":{"version":"0.16.1","sha256":"…"}}
+{"schema":1,"type":"run","run_id":"…","plan_id":"…","started_at":"2026-10-29T19:00:00Z","finished_at":"2026-10-29T19:02:11Z","state":"completed","counts":{"optimized":1},"tzim":{"version":"0.16.1","sha256":"…"},"exit_code":0}
 ```
 
 Rules:
 
 - `null` means "not computed or not applicable", never "unknown but probably fine";
-- `failed` rows carry `tzim_error` with `{"kind","message"}` when `tzim` supplied one;
+- `failed` rows carry `tzim_error_kind` and `tzim_error_message` when `tzim` supplied them;
 - `skipped_by_tzim` rows carry `tzim_note` verbatim — it is data for a human, never a classification key; the stable
   `reason` (D-27) is copied from `tzim`'s `reason_code` and is never interpreted either, only displayed and counted;
 - `reason` is `null` when the row optimized, and an unknown code is passed through as an opaque string, never mapped to

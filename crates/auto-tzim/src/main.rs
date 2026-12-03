@@ -50,7 +50,7 @@ impl ColorWhen {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Inspect folders without invoking tzim or changing their contents.
+    /// Inspect folders without changing their contents or passing files to tzim.
     Scan(FolderInputs),
     /// Apply an approved plan for one or more folders.
     Run {

@@ -1138,83 +1138,87 @@ fn apply_folders(
         && !json
         && !no_progress
         && std::io::stderr().is_terminal();
-    let mut completed = 0;
-    let mut code = 0;
-    for (plan, (folder, timeout, _)) in plans.iter().zip(profiles) {
-        let metadata = history::RunMetadata {
-            folder,
-            mode: match (mode, declined) {
-                (_, true) => history::Mode::Declined,
-                (RunMode::Auto, false) => history::Mode::Auto,
-                (RunMode::Confirm, false) => history::Mode::Confirm,
-            },
-            batch_id: batch_id.as_deref(),
-            config_hash,
-            cooldown_hours,
-            state_retention_days,
-            proposal: proposal.as_deref(),
-        };
-        let outcome = apply::apply_plan(
-            state,
-            plan,
-            binary,
-            &metadata,
-            Duration::from_secs(u64::from(*timeout)),
-            &signals.cancellation,
-            |index, row| {
-                if show_progress {
-                    // A progress display failure must not stop an approved apply.
-                    let _ = writeln!(
-                        std::io::stderr().lock(),
-                        "[{index}/{}] {}",
-                        plan.rows.len(),
-                        planner::json_string(&row.candidate.path.to_string_lossy()),
-                    );
-                }
-            },
-        )
-        .map_err(|error| {
-            let message = format!("apply: {error:?}");
-            log(folder, "apply_error", &message);
-            ConfigError::Internal(message)
-        })?;
-        log(
-            folder,
-            if declined { "declined" } else { "run_finished" },
-            &format!("run {} exited {}", outcome.run_id, outcome.exit_code),
-        );
+    let result = (|| {
+        let mut completed = 0;
+        let mut code = 0;
+        for (plan, (folder, timeout, _)) in plans.iter().zip(profiles) {
+            let metadata = history::RunMetadata {
+                folder,
+                mode: match (mode, declined) {
+                    (_, true) => history::Mode::Declined,
+                    (RunMode::Auto, false) => history::Mode::Auto,
+                    (RunMode::Confirm, false) => history::Mode::Confirm,
+                },
+                batch_id: batch_id.as_deref(),
+                config_hash,
+                cooldown_hours,
+                state_retention_days,
+                proposal: proposal.as_deref(),
+            };
+            let outcome = apply::apply_plan(
+                state,
+                plan,
+                binary,
+                &metadata,
+                Duration::from_secs(u64::from(*timeout)),
+                &signals.cancellation,
+                |index, row| {
+                    if show_progress {
+                        // A progress display failure must not stop an approved apply.
+                        let _ = writeln!(
+                            std::io::stderr().lock(),
+                            "[{index}/{}] {}",
+                            plan.rows.len(),
+                            planner::json_string(&row.candidate.path.to_string_lossy()),
+                        );
+                    }
+                },
+            )
+            .map_err(|error| {
+                let message = format!("apply: {error:?}");
+                log(folder, "apply_error", &message);
+                ConfigError::Internal(message)
+            })?;
+            log(
+                folder,
+                if declined { "declined" } else { "run_finished" },
+                &format!("run {} exited {}", outcome.run_id, outcome.exit_code),
+            );
 
-        if json {
-            history::write_run_json(state, &outcome.run_id, std::io::stdout().lock())
-                .map_err(internal)?;
-        }
-        for recovery in outcome.recovered {
-            let message = format!("recovered run {}: {:?}", recovery.id, recovery.outcomes);
-            if let Err(error) = auto_tzim_core::logs::record(&log_dir, None, "recovery", &message) {
-                eprintln!("diagnostic log: {error}");
+            if json {
+                history::write_run_json(state, &outcome.run_id, std::io::stdout().lock())
+                    .map_err(internal)?;
             }
-            eprintln!("{message}");
+            for recovery in outcome.recovered {
+                let message = format!("recovered run {}: {:?}", recovery.id, recovery.outcomes);
+                if let Err(error) = auto_tzim_core::logs::record(&log_dir, None, "recovery", &message) {
+                    eprintln!("diagnostic log: {error}");
+                }
+                eprintln!("{message}");
+            }
+            if outcome.exit_code != 0 {
+                code = i32::from(outcome.exit_code);
+                if outcome.stopped_early {
+                    eprintln!("run {} stopped; see local history", outcome.run_id);
+                    break;
+                }
+            }
+            completed += 1;
         }
-        if outcome.exit_code != 0 {
-            code = i32::from(outcome.exit_code);
-            if outcome.stopped_early {
-                eprintln!("run {} stopped; see local history", outcome.run_id);
-                break;
+        if !json && !quiet {
+            if declined {
+                println!("declined {completed}/{total} folders");
+            } else {
+                println!("completed {completed}/{total} folders");
             }
         }
-        completed += 1;
+        Ok(code)
+    })();
+
+    match signals.cancellation.requested() {
+        Some(signal) => Ok(i32::from(signal as u8)),
+        None => result,
     }
-    if !json && !quiet {
-        if declined {
-            println!("declined {completed}/{total} folders");
-        } else {
-            println!("completed {completed}/{total} folders");
-        }
-    }
-    Ok(signals
-        .cancellation
-        .requested()
-        .map_or(code, |signal| i32::from(signal as u8)))
 }
 
 fn exit_code(error: &ConfigError) -> i32 {

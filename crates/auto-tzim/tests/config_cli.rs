@@ -2449,19 +2449,29 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
             .unwrap();
     }
     let staging = state.join("staging");
-    for (signal, expected_code) in [("-TERM", Some(143)), ("-INT", Some(130)), ("-KILL", None)] {
+    for (signal, expected_code, broken_json_output) in [
+        ("-TERM", Some(143), false),
+        ("-INT", Some(130), false),
+        ("-TERM", Some(143), true),
+        ("-INT", Some(130), true),
+        ("-KILL", None, false),
+    ] {
         let previous: std::collections::HashSet<_> = fs::read_dir(&staging)
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .collect();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_auto-tzim"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_auto-tzim"));
+        command
             .env("HOME", s.root.join("home"))
             .env("AUTO_TZIM_HOME", s.root.join("config"))
             .args([root, "--auto"])
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(std::process::Stdio::null());
+        if broken_json_output {
+            command.arg("--json").stdout(std::process::Stdio::piped());
+        }
+        let mut child = command.spawn().unwrap();
+        drop(child.stdout.take());
         let started = std::time::Instant::now();
         let ready = loop {
             let ready = fs::read_dir(&staging).unwrap().find_map(|entry| {
@@ -2521,7 +2531,11 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert_eq!(status.code(), expected_code);
+        assert_eq!(
+            status.code(),
+            expected_code,
+            "{signal}, broken JSON output: {broken_json_output}"
+        );
         assert_eq!(fs::read(&wait_file).unwrap(), b"original");
         assert_eq!(fs::read(&later_file).unwrap(), b"original");
         if expected_code.is_none() {
@@ -2529,12 +2543,6 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
             use std::os::unix::process::ExitStatusExt;
 
             assert_eq!(status.signal(), Some(9));
-            // The test owns the fixture child, which survives the abrupt parent exit.
-            assert!(Command::new("/bin/kill")
-                .args(["-KILL", &tzim_pid.to_string()])
-                .status()
-                .unwrap()
-                .success());
             let run_id = staged_run.file_name().unwrap().to_str().unwrap();
             let run_dir = state.join("runs").join(run_id);
             let record = run_dir.join("run.json");
@@ -2550,6 +2558,12 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
             fs::write(&files, tail).unwrap();
             let recovery_root = s.folder("recovery-trigger");
             let recovered = s.run(&[recovery_root.to_str().unwrap(), "--auto"]);
+            // Reclaim the fixture child only after recovery has run with it alive.
+            assert!(Command::new("/bin/kill")
+                .args(["-KILL", &tzim_pid.to_string()])
+                .status()
+                .unwrap()
+                .success());
             assert!(recovered.status.success(), "{:?}", recovered);
             assert!(!staged_run.exists());
             let run = json::parse(&fs::read(&record).unwrap()).unwrap();

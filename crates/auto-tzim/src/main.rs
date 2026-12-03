@@ -1138,6 +1138,10 @@ fn apply_folders(
         && !json
         && !no_progress
         && std::io::stderr().is_terminal();
+    let report_output = |result: std::io::Result<()>, code| match result {
+        Err(error) if code == 1 && error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        result => result.map_err(internal),
+    };
     let result = (|| {
         let mut completed = 0;
         let mut code = 0;
@@ -1185,9 +1189,14 @@ fn apply_folders(
                 &format!("run {} exited {}", outcome.run_id, outcome.exit_code),
             );
 
+            if outcome.exit_code != 0 {
+                code = i32::from(outcome.exit_code);
+            }
             if json {
-                history::write_run_json(state, &outcome.run_id, std::io::stdout().lock())
-                    .map_err(internal)?;
+                report_output(
+                    history::write_run_json(state, &outcome.run_id, std::io::stdout().lock()),
+                    code,
+                )?;
             }
             for recovery in outcome.recovered {
                 let message = format!("recovered run {}: {:?}", recovery.id, recovery.outcomes);
@@ -1196,21 +1205,18 @@ fn apply_folders(
                 }
                 eprintln!("{message}");
             }
-            if outcome.exit_code != 0 {
-                code = i32::from(outcome.exit_code);
-                if outcome.stopped_early {
-                    eprintln!("run {} stopped; see local history", outcome.run_id);
-                    break;
-                }
+            if outcome.exit_code != 0 && outcome.stopped_early {
+                eprintln!("run {} stopped; see local history", outcome.run_id);
+                break;
             }
             completed += 1;
         }
         if !json && !quiet {
-            if declined {
-                println!("declined {completed}/{total} folders");
-            } else {
-                println!("completed {completed}/{total} folders");
-            }
+            let summary = if declined { "declined" } else { "completed" };
+            report_output(
+                writeln!(std::io::stdout().lock(), "{summary} {completed}/{total} folders"),
+                code,
+            )?;
         }
         Ok(code)
     })();

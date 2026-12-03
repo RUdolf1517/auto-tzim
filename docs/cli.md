@@ -344,6 +344,7 @@ A refusal after the adapter check may perform the two flag-only probes. Candidat
 The raw `tzim` exit code is stored in history and is **never** our exit code (charter invariant 19). A `tzim` exit `4`
 (verification failure) becomes `failed` with `kind=verify`, aborts the plan (remaining files `interrupted`, critical
 diagnostic), and the command exits `1`.
+If the output pipe closes after a file fails, apply keeps exit code `1` and records the outcome in local history.
 
 ## 5. Human output
 

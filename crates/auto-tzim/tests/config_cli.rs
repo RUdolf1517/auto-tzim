@@ -2127,7 +2127,7 @@ case "$3" in
     exit 4 ;;
   */state/staging/*/unexpected.png)
     exit 8 ;;
-  */state/staging/*/missing-report.png)
+  */state/staging/*/missing-report-*.png)
     exit 1 ;;
   */state/staging/*/wait.png)
     printf '%s\n' "$$" > "$3.ready"
@@ -2411,7 +2411,11 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
         "called\n"
     );
     fs::remove_file(std::path::Path::new(root).join("broken.png")).unwrap();
-    for (name, code) in [("unexpected.png", 8), ("missing-report.png", 1)] {
+    for (name, code, closed_stdout) in [
+        ("unexpected.png", 8, None),
+        ("missing-report-json.png", 1, Some("--json")),
+        ("missing-report-human.png", 1, Some("--no-progress")),
+    ] {
         let paths = [name, "zzz.png"].map(|name| std::path::Path::new(root).join(name));
         for path in &paths {
             fs::write(path, b"original").unwrap();
@@ -2422,8 +2426,25 @@ printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":nu
                 .set_modified(SystemTime::now() - Duration::from_secs(120))
                 .unwrap();
         }
-        let failed = s.run(&[root, "--auto"]);
-        assert_eq!(failed.status.code(), Some(1));
+        let status = if let Some(flag) = closed_stdout {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_auto-tzim"))
+                .env("HOME", s.root.join("home"))
+                .env("AUTO_TZIM_HOME", s.root.join("config"))
+                .args([root, "--auto", flag])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            drop(child.stdout.take());
+            child.wait().unwrap()
+        } else {
+            s.run(&[root, "--auto"]).status
+        };
+        assert_eq!(
+            status.code(),
+            Some(1),
+            "{name}, closed stdout: {closed_stdout:?}"
+        );
         let history = s.run(&["history", "--status", "failed", "--limit", "1", "--json"]);
         let stdout = String::from_utf8(history.stdout).unwrap();
         assert!(

@@ -1,8 +1,6 @@
 # Command-line interface
 
-> **Status: specification, no implementation.** The commands come from `SPEC.md` §8, the exit-code contract from charter
-> v0.2 §16 P-03, and the JSON field names from decision D-16. A coder implements this page as written or brings a
-> decision — fields and codes are not invented in code.
+> **Implementation status.** This page defines the v0.1 CLI contract. The development branch supports path-first apply, `scan`, `run`, `doctor`, `status`, `history`, `logs`, `pause`, `resume`, `config validate` and folder management. The full exit-precedence matrix is pending. Use `--help` for the arguments accepted by your build.
 > Related: [config](config.md) · [safety](safety.md) · [state](state.md) · [conflicts between the two specifications](spec/CONFLICTS.md)
 
 ```text
@@ -38,7 +36,7 @@ subcommand; otherwise it is a path, and it must be a directory that exists (anyt
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--auto` | off | `auto` mode ([D-29](manager/DECISIONS.md), [D-48](manager/DECISIONS.md)): the plan is **not shown** and nothing is asked. Without it the run is `confirm`: the plan is shown and one answer is required |
+| `--auto` | follows `installation.mode` when no mode flag is given | `auto` mode ([D-29](manager/DECISIONS.md), [D-48](manager/DECISIONS.md)): the plan is **not shown** and nothing is asked. Without it the run is `confirm`: the plan is shown and one answer is required |
 | `--time <HOURS>` | `0` — every invocation may compress | the **cooldown** ([D-47](manager/DECISIONS.md)): compress this folder at most once in this many hours. `0` disables it. Integer, 0–100 000 |
 | `--force` | off | ignore the cooldown for this run; the cooldown is then restarted from now |
 | `--dry-run` | off | plan only. This is **our** flag; `tzim --dry-run` stays forbidden (D-04) |
@@ -128,9 +126,9 @@ Both exist; they are unrelated, and neither implies the other.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--json` | off | typed NDJSON on stdout (§3); implies non-interactive behaviour and no progress line |
-| `-q, --quiet` | off | suppress human output; errors still go to stderr |
-| `--no-color` / `--color <WHEN>` | `auto` | `auto` honours `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `TERM=dumb` and the terminal test; `--json` is never coloured |
-| `--no-progress` | off | never draw the progress line |
+| `-q, --quiet` | off | for `scan` and `run`, suppress human stdout. Confirmation, errors and requested JSON remain available |
+| `--no-color` / `--color auto\|always\|never` | `auto` | Colour status labels in plans, proposals and history. Auto honours `NO_COLOR`, `CLICOLOR_FORCE`, `CLICOLOR=0`, `TERM=dumb` and terminal detection. JSON stays plain |
+| `--no-progress` | off | suppress per-file progress during interactive apply |
 | `-h, --help`, `-V, --version` | — | stdout, exit `0` |
 
 There is no `--config PATH`: the location is fixed ([config](config.md) §1) and relocated only by `AUTO_TZIM_HOME`, so
@@ -163,7 +161,7 @@ first), each naming the field, the rule and a suggested correction.
 
 **Optional.** Remembering a folder is a convenience, not a prerequisite: `auto-tzim PATH` works on a folder the config has
 never seen ([D-46](manager/DECISIONS.md)). What `add` buys is a stored name and stored defaults, so the path stops being
-retyped.
+retyped. A path that resolves to a saved root uses that profile, including its enabled flag. Unconfigured paths use the default profile.
 
 Validates and canonicalises every `PATH`, creates one profile each, processes nothing, prints the resulting profiles
 including the canonical roots. **All or nothing**: if one path is invalid, none is added ([D-49](manager/DECISIONS.md)).
@@ -180,6 +178,8 @@ refuses a name another folder already holds. `show` prints the profile plus its 
 the whole result before writing, so a rejected edit leaves the file byte-identical. `remove` deletes the profile and its cached eligibility records — never a user file
 — and prints what was removed.
 
+Every `folder` subcommand accepts `--json`. A successful result contains a `folders` array with the affected or listed profiles. `folder show --json` also includes `last_run`, or `null` if the canonical root has no recorded run.
+
 ### 2.5 `scan [PATH… | --folder NAME]…` — the read-only candidate plan
 
 `auto-tzim PATH --dry-run` is the same thing with the path first; `scan` stays for scripts that prefer a verb.
@@ -193,8 +193,8 @@ once, up front. `--folder` may be repeated.
 
 Builds the plan and **starts no file-processing `tzim`**. Specifically:
 
-- runs discovery, stability and policy, and calls `tzim --version` once per run — in v0.1, once the adapter exists (AT-04);
-  until then a scan spawns **nothing at all**, which the AT-03 brief makes acceptance point 5;
+- runs discovery, stability and policy, and probes the adapter once per batch with `tzim --version` followed by
+  `tzim --capabilities`;
 - never passes a target path to `tzim`, never passes `--dry-run`, never passes `--formats` when `formats = []`;
 - writes nothing inside the target root and does not need write access there;
 - emits one `planned` row per candidate with path, size, identity, the policy decision and the argv a future apply would
@@ -235,8 +235,9 @@ Originals will be deleted after each replacement is verified. There is no undo.
 Continue? [y/N]
 ```
 
-Anything other than `y` or `yes` — including an empty line, EOF and a closed stdin — is a refusal: exit `0`, nothing
-installed, every planned file reported `skipped_by_user`, one history row marked `declined`.
+Approval requires `y` or `yes` followed by Enter. An empty line, EOF or a read error at the prompt declines the proposal.
+The command exits `0`, records each planned file as `skipped_by_user` and marks the run `declined`.
+If stdin is closed before the run or either stdin or stderr is not a terminal, confirmation is unavailable and apply exits `6`.
 
 **The work itself is identical in both modes**, and it never touches the user's folder until the last step:
 
@@ -244,7 +245,7 @@ installed, every planned file reported `skipped_by_user`, one history row marked
 2. copy it into `AUTO_TZIM_HOME/staging/<run_id>/` and `fsync`;
 3. invoke `tzim` on **the copy** — argv array, stdin on `/dev/null`, no PTY, per-file timeout;
 4. accept the result only on exit `0`, `status == optimized` and a smaller size; record the SHA-256;
-5. install: `rename(original → .auto-tzim-old-<run>-<n>)`, `rename(staged → original)`, `fsync(directory)`,
+5. install: move the original to `.auto-tzim-old-<run>-<n>`, publish a hard link to the staged copy at the original path, sync the directory,
    `unlink(.auto-tzim-old-…)` — journaled before each step.
 
 Whether `tzim` changes a file is entirely its decision; our job is to record the verdict, delete an original only after
@@ -263,7 +264,7 @@ known, the `tzim` version and binary hash, and — for `skipped_by_tzim` and `fa
 
 ### 2.9 `logs [--folder NAME] [--limit N]`
 
-The structured local log, rendered for humans; with `--json`, the raw JSONL objects.
+Shows local apply diagnostics in chronological order, including finished runs, application errors and recovery. The default limit is 50. `--folder` matches the recorded profile name case-insensitively. `--json` returns the selected events in one `lines` array.
 
 ### 2.10 `pause`, `resume`
 
@@ -289,20 +290,19 @@ Typed NDJSON, one value per line, on stdout, nothing else, `"schema": 1` in ever
 | `history` | one `{"type":"history","rows":[…]}` |
 | `logs` | one `{"type":"log","lines":[…]}` |
 
+Selected fields from doctor, scan and apply output:
+
 ```json
-{"schema":1,"type":"result","command":"doctor","tzim":{"path":"/usr/local/bin/tzim","realpath":"/usr/local/bin/tzim","sha256":"…","size":1048576,"version":"0.16.1","adapter":"tzim-0.16","capabilities_schema":1,"result_schema":2,"version_status":"supported"},"platform":{"os":"linux","arch":"x86_64","toolchain":"rustc 1.xx (pinned)"},"config":{"path":"…","schema":1,"folders":1},"state":{"path":"…","ok":true}}
-
-{"schema":1,"type":"file","folder":"01J…","plan_id":"…","path":"/Users/example/Pictures/project/a.png","relative_path":"a.png","status":"planned","policy":{"formats":"default","transforms":[],"reason":null},"identity":{"dev":1,"ino":42,"size":1258291,"mtime_ns":1690000000000000000},"argv":["tzim","--json","/Users/example/Pictures/project/a.png"]}
-
-{"schema":1,"type":"plan","plan_id":"…","plan_hash":"sha256:…","folder":"01J…","created":"2026-10-29T19:00:00Z","candidates":9,"excluded":4,"tzim":{"version":"0.16.1","sha256":"…"}}
-
-{"schema":1,"type":"run","run_id":"…","plan_id":"…","started":"2026-10-29T19:00:00Z","finished":"2026-10-29T19:02:11Z","counts":{"planned":9,"optimized":7,"already_optimal":1,"skipped_unsupported":1,"skipped_by_tzim":0,"skipped_policy":0,"skipped_unstable":0,"hardlink_skip":0,"failed":0,"interrupted":0},"binary":{"version":"0.16.1","sha256":"…"},"exit_code":0}
+{"schema":1,"type":"result","command":"doctor","tzim":{"version":"0.16.1","adapter":"tzim-0.16","capabilities_schema":1,"result_schema":2,"version_status":"supported"},"platform":{"os":"linux","arch":"x86_64"}}
+{"schema":1,"type":"file","folder":"photos","plan_id":"…","relative_path":"a.png","path_raw_b64":"YS5wbmc=","status":"planned","identity":{"dev":1,"ino":42,"size":1258291,"mtime_ns":1690000000000000000},"argv":["--","a.png"]}
+{"schema":1,"type":"plan","folder":"photos","plan_id":"…","plan_hash":"…","candidates":1,"excluded":0,"tzim":{"version":"0.16.1","sha256":"…"}}
+{"schema":1,"type":"run","run_id":"…","plan_id":"…","started_at":"2026-10-29T19:00:00Z","finished_at":"2026-10-29T19:02:11Z","state":"completed","counts":{"optimized":1},"tzim":{"version":"0.16.1","sha256":"…"},"exit_code":0}
 ```
 
 Rules:
 
 - `null` means "not computed or not applicable", never "unknown but probably fine";
-- `failed` rows carry `tzim_error` with `{"kind","message"}` when `tzim` supplied one;
+- `failed` rows carry `tzim_error_kind` and `tzim_error_message` when `tzim` supplied them;
 - `skipped_by_tzim` rows carry `tzim_note` verbatim — it is data for a human, never a classification key; the stable
   `reason` (D-27) is copied from `tzim`'s `reason_code` and is never interpreted either, only displayed and counted;
 - `reason` is `null` when the row optimized, and an unknown code is passed through as an opaque string, never mapped to
@@ -331,14 +331,20 @@ Rules:
 130/143  >  7  >  2  >  8  >  3  >  6  >  5  >  1  >  0
 ```
 
-**Fixed preflight order** of a run — each step may return before the next:
+**Fixed preflight order** of an apply. Each step may return before the next.
 
-1. parse arguments → `2`; 2. load config → `2`; 3. take the lock → `8`; 4. read the binary identity and version → `3`;
-5. `pause` → `6`; 6. folder enabled → `6`; 7. matching plan → `6`; 8. free space → `6`; 9. discovery, then per-file work.
+1. Parse arguments, load config and validate requested roots and profile options. Invalid input returns `2`.
+2. Take the run lock (`8`), then probe the binary's version and capabilities (`3`).
+3. Check pause, whether the requested folders are enabled, terminal requirements and cooldown (`6`).
+4. Discover candidates and build the read-only plan. Check any supplied plan ID against the result, then verify staging headroom (`6` for a stale plan or insufficient space).
+5. Publish the new plan if needed, obtain interactive approval when required, then start per-file work.
+
+A refusal after the adapter check may perform the two flag-only probes. Candidate discovery and those probes precede any per-file invocation.
 
 The raw `tzim` exit code is stored in history and is **never** our exit code (charter invariant 19). A `tzim` exit `4`
 (verification failure) becomes `failed` with `kind=verify`, aborts the plan (remaining files `interrupted`, critical
 diagnostic), and the command exits `1`.
+If the output pipe closes after a file fails, apply keeps exit code `1` and records the outcome in local history.
 
 ## 5. Human output
 
@@ -352,10 +358,10 @@ notes.txt        skip  unsupported format        ← known only after an apply, 
 ```
 
 - scan lines describe **policy decisions and file facts only**; whether a file will shrink is unknown until an apply;
-- one row per file, summary last; `--quiet` prints only the summary;
+- `scan` lists candidate rows and a summary. `--quiet` suppresses human stdout.
 - colour marks the outcome only (green rewrite, dim nothing to do, yellow skip, red failure), plain through a pipe,
   never in `--json`;
-- the progress line goes to stderr, only on a terminal, never with `--quiet`/`--json`/`--no-progress`.
+- interactive apply reports the current file and its position in the plan on terminal stderr. `--quiet`, `--json` and `--no-progress` suppress these lines.
 
 ## 6. Conformance notes
 

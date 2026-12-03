@@ -64,8 +64,9 @@ Consequences, all deliberate:
 
 ## 4. Zero network activity is not a setting in v0.1 — it is the product
 
-- There is nothing to switch off: the resolver is disabled in the test suite for every command, and a socket opened
-  anywhere fails the run rather than being reported.
+- Linux CI exercises the CLI commands and both apply modes in a fresh network namespace without an external route.
+  `strace` follows the CLI and its children. The test fails if the trace contains a network syscall and checks the
+  trace against a separate process that handles a failed connection and exits successfully.
 - Exit code `5` remains reserved for the v0.2 `update-check` failure and is not produced in v0.1.
 - A user who wants a guarantee at the network layer can run the program with no network at all; nothing degrades, because
   nothing reaches for it.

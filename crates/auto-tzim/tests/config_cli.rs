@@ -1208,6 +1208,7 @@ fn valid_scan_publishes_two_immutable_plans_with_equal_hashes() {
     let files: Vec<_> = fs::read_dir(s.root.join("config/state/plans"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .collect();
     assert_eq!(files.len(), 2);
     assert_ne!(files[0], files[1]);
@@ -1449,7 +1450,9 @@ fn three_roots_are_ordered_deduplicated_and_independent() {
     );
     let all: Vec<_> = fs::read_dir(&plans_dir)
         .unwrap()
-        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .map(|path| fs::read_to_string(path).unwrap())
         .collect();
     assert_eq!(all.len(), 4);
     let repeat = all
@@ -2090,4 +2093,1218 @@ fn at04_probe_receives_null_stdin_even_when_cli_has_input() {
         fs::read_to_string(s.root.join("tzim-calls")).unwrap(),
         "--version\n--capabilities\n"
     );
+}
+
+#[test]
+fn run_auto_installs_only_after_a_matching_plan() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let probe = s.fake_tzim();
+    let fake = s.root.join("apply-tzim");
+    fs::write(
+        &fake,
+        format!(r#"#!/bin/sh
+case "$1" in
+  --version|--capabilities) exec '{}' "$@" ;;
+  --json) ;;
+  *) exit 2 ;;
+esac
+[ "$#" -eq 3 ] && [ "$2" = -- ] || exit 2
+case "$3" in
+  */state/staging/*/cached-*.png)
+    printf '%s\n' "${{3##*/}}" >> "$0.cache-calls"
+    printf '%s\n' '{{"type":"file","status":"already_optimal","reason_code":"already_optimal","note":null,"before":8,"after":8,"saved":0}}' '{{"type":"summary","schema":2,"files":1,"optimized":0,"would_optimize":0,"already_optimal":1,"unsupported":0,"skipped":0,"failed":0,"before":8,"after":8,"saved":0,"dry_run":false,"strip_metadata":false}}'
+    exit 0 ;;
+  */state/staging/*/a-file-error.png)
+    printf '%s\n' '{{"type":"file","status":"failed","reason_code":"io_error","note":null,"before":8,"after":8,"saved":0,"error":{{"kind":"io","message":"fixture read error"}}}}' '{{"type":"summary","schema":2,"files":1,"optimized":0,"would_optimize":0,"already_optimal":0,"unsupported":0,"skipped":0,"failed":1,"before":8,"after":8,"saved":0,"dry_run":false,"strip_metadata":false}}'
+    exit 1 ;;
+  */state/staging/*/broken.png)
+    printf 'called\n' >> "$0.invocations"
+    printf '%s\n' '{{"type":"file","status":"failed","reason_code":"verify_failed","note":null,"before":8,"after":8,"saved":0,"error":{{"kind":"verify","message":"fixture verification failed"}}}}' '{{"type":"summary","schema":2,"files":1,"optimized":0,"would_optimize":0,"already_optimal":0,"unsupported":0,"skipped":0,"failed":1,"before":8,"after":8,"saved":0,"dry_run":false,"strip_metadata":false}}'
+    exit 4 ;;
+  */state/staging/*/unexpected.png)
+    exit 8 ;;
+  */state/staging/*/missing-report-*.png)
+    exit 1 ;;
+  */state/staging/*/wait.png)
+    printf '%s\n' "$$" > "$3.ready"
+    exec /bin/sleep 60 ;;
+  */state/staging/*/image.png) ;;
+  *) exit 2 ;;
+esac
+printf small > "$3"
+printf '%s\n' '{{"type":"file","status":"optimized","reason_code":null,"note":null,"before":8,"after":5,"saved":3}}' '{{"type":"summary","schema":2,"files":1,"optimized":1,"would_optimize":0,"already_optimal":0,"unsupported":0,"skipped":0,"failed":0,"before":8,"after":5,"saved":3,"dry_run":false,"strip_metadata":false}}'
+"#, probe.display()),
+    ).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        s.config(),
+        format!(
+            "schema=1\n[installation]\ntzim_path = {:?}\n",
+            fake.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let root = s.folder("pictures");
+    let image = root.join("image.png");
+    fs::write(&image, b"original").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&image)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    let root = root.to_str().unwrap();
+    let scan = s.run(&["scan", root, "--json"]);
+    assert!(
+        scan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    let assert_types = |output: &Output, final_type| {
+        use auto_tzim_core::json::{self, Value};
+        let rows: Vec<_> = output
+            .stdout
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| json::parse(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0].member("type").unwrap(),
+            &Value::String("file".into())
+        );
+        assert_eq!(
+            rows[1].member("type").unwrap(),
+            &Value::String(String::from(final_type))
+        );
+        assert!(rows.iter().all(|row| row.integer("schema").unwrap() == 1));
+    };
+    assert_types(&scan, "plan");
+    let state = s.root.join("config/state");
+    let cooldown = state.join("last-compression.json");
+    assert!(!cooldown.exists());
+    let plans = state.join("plans");
+    let plan = fs::read_dir(plans).unwrap().next().unwrap().unwrap().path();
+    let id = plan.file_stem().unwrap().to_str().unwrap();
+    let pending = || {
+        let status = s.run(&["status", "--json"]);
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+        let status = auto_tzim_core::json::parse(&status.stdout).unwrap();
+        let auto_tzim_core::json::Value::Array(plans) = status.member("pending_plans").unwrap()
+        else {
+            panic!("expected pending plans");
+        };
+        plans.clone()
+    };
+    let before = pending();
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        before[0].member("plan_id").unwrap(),
+        &auto_tzim_core::json::Value::String(id.into())
+    );
+    assert_eq!(before[0].integer("rows").unwrap(), 1);
+    assert!(before[0].integer("age_seconds").is_ok());
+    let refused = s.run(&["run", root, "--plan", id]);
+    assert_eq!(refused.status.code(), Some(6));
+    assert_eq!(fs::read(&image).unwrap(), b"original");
+    let saved = fs::read_to_string(&plan).unwrap();
+    let tampered = saved.replace(
+        r#""argv":["--","image.png"]"#,
+        r#""argv":["--","other.png"]"#,
+    );
+    assert_ne!(tampered, saved);
+    fs::write(&plan, tampered).unwrap();
+    let invalid = s.run(&["run", root, "--auto", "--plan", id]);
+    assert_eq!(invalid.status.code(), Some(6));
+    assert_eq!(fs::read(&image).unwrap(), b"original");
+    fs::write(&plan, saved).unwrap();
+    let run = s.run(&["run", root, "--auto", "--plan", id]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(fs::read(&image).unwrap(), b"small");
+    assert!(pending().is_empty());
+    let consumed = fs::read(&cooldown).unwrap();
+    let blocked = s.run(&[root, "--auto", "--time", "24"]);
+    assert_eq!(blocked.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("too_soon"));
+    let preview = s.run(&[root, "--dry-run", "--time", "24"]);
+    assert!(preview.status.success());
+    assert_eq!(fs::read(&cooldown).unwrap(), consumed);
+
+    let stale = s.run(&["run", root, "--auto", "--plan", id]);
+    assert_eq!(stale.status.code(), Some(6));
+    fs::write(&image, b"original").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&image)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    let forced = s.run(&[root, "--auto", "--time", "24", "--force", "--json"]);
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    assert_eq!(fs::read(&image).unwrap(), b"small");
+    assert_ne!(fs::read(&cooldown).unwrap(), consumed);
+    assert_types(&forced, "run");
+    let history_count = |output: &[u8]| {
+        use auto_tzim_core::json::{self, Value};
+        let record = json::parse(output).unwrap();
+        assert_eq!(record.integer("schema").unwrap(), 1);
+        assert_eq!(
+            record.member("type").unwrap(),
+            &Value::String("history".into())
+        );
+        let Value::Array(rows) = record.member("rows").unwrap() else {
+            panic!("expected history rows");
+        };
+        rows.len()
+    };
+    let history = s.run(&["history", "--status", "optimized", "--limit", "1", "--json"]);
+    assert!(
+        history.status.success(),
+        "{}",
+        String::from_utf8_lossy(&history.stderr)
+    );
+    let stdout = String::from_utf8(history.stdout).unwrap();
+    assert_eq!(history_count(stdout.as_bytes()), 1);
+    assert!(stdout.contains(r#""relative_path":"image.png""#));
+    assert!(stdout.contains(r#""status":"optimized""#));
+    let empty = s.run(&["history", "--status", "failed"]);
+    assert!(empty.status.success());
+    assert!(empty.stdout.is_empty());
+    let empty_json = s.run(&["history", "--status", "failed", "--json"]);
+    assert!(empty_json.status.success());
+    assert_eq!(history_count(&empty_json.stdout), 0);
+    assert_eq!(
+        s.run(&["history", "--status", "unknown"]).status.code(),
+        Some(2)
+    );
+    let cache_root = s.folder("cache");
+    let cached = ["cached-a.png", "cached-b.png"].map(|name| cache_root.join(name));
+    for path in &cached {
+        fs::write(path, b"original").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+    }
+    let cache_root = cache_root.to_str().unwrap();
+    let calls = fake.with_extension("cache-calls");
+    let probes = s.root.join("tzim-calls");
+    let first = s.run(&[cache_root, "--auto"]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&calls).unwrap(),
+        "cached-a.png\ncached-b.png\n"
+    );
+    fs::write(&probes, b"").unwrap();
+    let before_cached_run = fs::read(&cooldown).unwrap();
+    let second = s.run(&[cache_root, "--auto"]);
+    assert_eq!(fs::read(&cooldown).unwrap(), before_cached_run);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&probes).unwrap(),
+        "--version\n--capabilities\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&calls).unwrap(),
+        "cached-a.png\ncached-b.png\n"
+    );
+    let history = s.run(&[
+        "history",
+        "--status",
+        "already_optimal",
+        "--limit",
+        "4",
+        "--json",
+    ]);
+    assert!(history.status.success());
+    assert_eq!(history_count(&history.stdout), 4);
+    fs::File::options()
+        .write(true)
+        .open(&cached[0])
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(240))
+        .unwrap();
+    let changed = s.run(&[cache_root, "--auto"]);
+    assert!(
+        changed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&changed.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&calls).unwrap(),
+        "cached-a.png\ncached-b.png\ncached-a.png\n"
+    );
+
+    let recoverable = std::path::Path::new(cache_root).join("a-file-error.png");
+    fs::write(&recoverable, b"original").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&recoverable)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&cached[1])
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(240))
+        .unwrap();
+    let partial = s.run(&[cache_root, "--auto"]);
+    assert_eq!(partial.status.code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(&calls).unwrap(),
+        "cached-a.png\ncached-b.png\ncached-a.png\ncached-b.png\n"
+    );
+    let history = s.run(&["history", "--status", "failed", "--limit", "1", "--json"]);
+    assert!(history.status.success());
+    assert!(String::from_utf8_lossy(&history.stdout).contains(r#""tzim_exit_code":1"#));
+
+    let broken = std::path::Path::new(root).join("broken.png");
+    fs::write(&broken, b"original").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&broken)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    let failed = s.run(&[root, "--auto"]);
+    assert_eq!(failed.status.code(), Some(1));
+    assert_eq!(fs::read(broken).unwrap(), b"original");
+    let history = s.run(&["history", "--status", "failed", "--json"]);
+    assert!(history.status.success());
+    let stdout = String::from_utf8(history.stdout).unwrap();
+    assert!(stdout.contains(r#""tzim_status":"failed""#));
+    assert!(stdout.contains(r#""tzim_exit_code":4"#));
+    assert!(stdout.contains(r#""reason":"verify_failed""#));
+    assert!(stdout.contains(r#""tzim_error_kind":"verify""#));
+    assert!(stdout.contains(r#""tzim_error_message":"fixture verification failed""#));
+    let repeated = s.run(&[root, "--auto"]);
+    assert_eq!(repeated.status.code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(fake.with_extension("invocations")).unwrap(),
+        "called\n"
+    );
+    fs::remove_file(std::path::Path::new(root).join("broken.png")).unwrap();
+    for (name, code, closed_stdout) in [
+        ("unexpected.png", 8, None),
+        ("missing-report-json.png", 1, Some("--json")),
+        ("missing-report-human.png", 1, Some("--no-progress")),
+    ] {
+        let paths = [name, "zzz.png"].map(|name| std::path::Path::new(root).join(name));
+        for path in &paths {
+            fs::write(path, b"original").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(120))
+                .unwrap();
+        }
+        let status = if let Some(flag) = closed_stdout {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_auto-tzim"))
+                .env("HOME", s.root.join("home"))
+                .env("AUTO_TZIM_HOME", s.root.join("config"))
+                .args([root, "--auto", flag])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            drop(child.stdout.take());
+            child.wait().unwrap()
+        } else {
+            s.run(&[root, "--auto"]).status
+        };
+        assert_eq!(
+            status.code(),
+            Some(1),
+            "{name}, closed stdout: {closed_stdout:?}"
+        );
+        let history = s.run(&["history", "--status", "failed", "--limit", "1", "--json"]);
+        let stdout = String::from_utf8(history.stdout).unwrap();
+        assert!(
+            history.status.success()
+                && stdout.contains(&format!(r#""relative_path":"{name}""#))
+                && stdout.contains(&format!(r#""tzim_exit_code":{code}"#)),
+            "{stdout}"
+        );
+        for path in paths {
+            assert_eq!(fs::read(&path).unwrap(), b"original");
+            fs::remove_file(path).unwrap();
+        }
+    }
+    let wait_file = std::path::Path::new(root).join("wait.png");
+    let later_file = std::path::Path::new(root).join("zzz.png");
+    for path in [&wait_file, &later_file] {
+        fs::write(path, b"original").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+    }
+    let staging = state.join("staging");
+    for (signal, expected_code, broken_json_output) in [
+        ("-TERM", Some(143), false),
+        ("-INT", Some(130), false),
+        ("-TERM", Some(143), true),
+        ("-INT", Some(130), true),
+        ("-KILL", None, false),
+    ] {
+        let previous: std::collections::HashSet<_> = fs::read_dir(&staging)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_auto-tzim"));
+        command
+            .env("HOME", s.root.join("home"))
+            .env("AUTO_TZIM_HOME", s.root.join("config"))
+            .args([root, "--auto"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if broken_json_output {
+            command.arg("--json").stdout(std::process::Stdio::piped());
+        }
+        let mut child = command.spawn().unwrap();
+        drop(child.stdout.take());
+        let started = std::time::Instant::now();
+        let ready = loop {
+            let ready = fs::read_dir(&staging).unwrap().find_map(|entry| {
+                let path = entry.unwrap().path();
+                if previous.contains(&path) {
+                    return None;
+                }
+                let pid = fs::read_to_string(path.join("wait.png.ready")).ok()?;
+                Some((path, pid.trim().parse::<u32>().ok()?))
+            });
+            if ready.is_some()
+                || started.elapsed() > Duration::from_secs(5)
+                || child.try_wait().unwrap().is_some()
+            {
+                break ready;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let Some((staged_run, tzim_pid)) = ready else {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("tzim never reached the signal fixture");
+        };
+        let active = s.run(&["status", "--json"]);
+        assert!(
+            active.status.success(),
+            "{}",
+            String::from_utf8_lossy(&active.stderr)
+        );
+        let active = auto_tzim_core::json::parse(&active.stdout).unwrap();
+        assert_eq!(
+            active.member("active").unwrap(),
+            &auto_tzim_core::json::Value::Bool(true)
+        );
+        assert_eq!(
+            active.member("active_run").unwrap().integer("pid").unwrap(),
+            u64::from(child.id())
+        );
+        let competing = s.run(&[root, "--auto"]);
+        assert_eq!(competing.status.code(), Some(8));
+        assert_eq!(s.run(&[root, "--mode", "invalid"]).status.code(), Some(2));
+        assert_eq!(s.run(&[root, "--mode", "confirm"]).status.code(), Some(8));
+        let sent = Command::new("/bin/kill")
+            .args([signal, &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if started.elapsed() > Duration::from_secs(5) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("CLI did not exit after {signal}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(
+            status.code(),
+            expected_code,
+            "{signal}, broken JSON output: {broken_json_output}"
+        );
+        assert_eq!(fs::read(&wait_file).unwrap(), b"original");
+        assert_eq!(fs::read(&later_file).unwrap(), b"original");
+        if expected_code.is_none() {
+            use auto_tzim_core::json::{self, Value};
+            use std::os::unix::process::ExitStatusExt;
+
+            assert_eq!(status.signal(), Some(9));
+            let run_id = staged_run.file_name().unwrap().to_str().unwrap();
+            let run_dir = state.join("runs").join(run_id);
+            let record = run_dir.join("run.json");
+            let running = json::parse(&fs::read(&record).unwrap()).unwrap();
+            assert_eq!(
+                running.member("state").unwrap(),
+                &Value::String("running".into())
+            );
+
+            let files = run_dir.join("files.jsonl");
+            let tail = b"{\"status\":";
+            assert!(fs::read(&files).unwrap().is_empty());
+            fs::write(&files, tail).unwrap();
+            let recovery_root = s.folder("recovery-trigger");
+            let recovered = s.run(&[recovery_root.to_str().unwrap(), "--auto"]);
+            // Reclaim the fixture child only after recovery has run with it alive.
+            assert!(Command::new("/bin/kill")
+                .args(["-KILL", &tzim_pid.to_string()])
+                .status()
+                .unwrap()
+                .success());
+            assert!(recovered.status.success(), "{:?}", recovered);
+            assert!(!staged_run.exists());
+            let run = json::parse(&fs::read(&record).unwrap()).unwrap();
+            assert_eq!(
+                run.member("state").unwrap(),
+                &Value::String("interrupted".into())
+            );
+            assert_eq!(run.member("tail_recovered").unwrap(), &Value::Bool(true));
+            let outcome = run.member("interrupted_file").unwrap();
+            assert_eq!(
+                outcome.member("status").unwrap(),
+                &Value::String("interrupted".into())
+            );
+            assert_eq!(
+                outcome.member("relative_path").unwrap(),
+                &Value::String("wait.png".into())
+            );
+            assert_eq!(fs::read(&files).unwrap(), tail);
+            assert_eq!(fs::read(&wait_file).unwrap(), b"original");
+            assert_eq!(fs::read(&later_file).unwrap(), b"original");
+            let history = s.run(&[
+                "history",
+                "--status",
+                "interrupted",
+                "--limit",
+                "1",
+                "--json",
+            ]);
+            assert!(history.status.success());
+            let rows = String::from_utf8(history.stdout).unwrap();
+            assert_eq!(history_count(rows.as_bytes()), 1);
+            assert!(rows.contains(run_id) && rows.contains(r#""relative_path":"wait.png""#));
+            continue;
+        }
+        let history = s.run(&[
+            "history",
+            "--status",
+            "interrupted",
+            "--limit",
+            "2",
+            "--json",
+        ]);
+        assert!(history.status.success());
+        let rows = String::from_utf8(history.stdout).unwrap();
+        assert_eq!(history_count(rows.as_bytes()), 2);
+        assert!(rows.contains(r#""relative_path":"wait.png""#));
+        assert!(rows.contains(r#""relative_path":"zzz.png""#));
+    }
+}
+
+#[test]
+fn documented_commands_and_preflight_exit_codes() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("photos");
+    let root = folder.to_str().unwrap();
+    let assert_code = |args: &[&str], output: Output, expected| {
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        eprintln!("CLI_EXIT {args:?} code={expected}");
+    };
+    let commands: &[&[&str]] = &[
+        &["config", "validate"],
+        &["folder", "add", root],
+        &["folder", "list"],
+        &["folder", "show", "photos"],
+        &["folder", "edit", "photos", "--no-recursive"],
+        &["folder", "disable", "photos"],
+        &["folder", "enable", "photos"],
+        &["doctor"],
+        &["scan", root],
+        &["run", root, "--dry-run"],
+        &["run", root, "--auto"],
+        &["status"],
+        &["history"],
+        &["logs"],
+        &["folder", "remove", "photos"],
+        &["resume"],
+        &["pause"],
+    ];
+    for &args in commands {
+        assert_code(args, s.run(args), 0);
+    }
+
+    let apply = &["run", root, "--auto"];
+    let bad_binary = &[("AT04_VERSION", "tzim 0.17.0\n")];
+    assert_code(apply, s.run(apply), 6);
+    assert_code(apply, s.run_scenario(apply, bad_binary), 3);
+
+    let lock = auto_tzim_core::config::acquire_lock_file(&s.root.join("config/locks/run.lock"))
+        .unwrap();
+    assert_code(apply, s.run_scenario(apply, bad_binary), 8);
+    let bad_usage = &["run", root, "--mode", "invalid"];
+    assert_code(bad_usage, s.run(bad_usage), 2);
+
+    fs::write(s.root.join("config/state/schema.json"), b"invalid").unwrap();
+    assert_code(apply, s.run_scenario(apply, bad_binary), 7);
+    drop(lock);
+}
+
+#[test]
+fn pause_blocks_apply_but_allows_preview_and_resume() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let root = s.folder("pause-case");
+    let root = root.to_str().unwrap();
+
+    let pause = s.run(&["pause", "--json"]);
+    assert!(pause.status.success());
+    assert!(String::from_utf8_lossy(&pause.stdout).contains(r#""paused":true"#));
+    assert!(s.run(&["pause"]).status.success());
+    let status = s.run(&["status", "--json"]);
+    assert!(status.status.success());
+    let status = auto_tzim_core::json::parse(&status.stdout).unwrap();
+    assert_eq!(
+        status.member("paused").unwrap(),
+        &auto_tzim_core::json::Value::Bool(true)
+    );
+    assert_eq!(
+        status.member("active").unwrap(),
+        &auto_tzim_core::json::Value::Bool(false)
+    );
+
+    let incompatible = s.run_scenario(
+        &[root, "--auto", "--force"],
+        &[("AT04_VERSION", "tzim 0.17.0\n")],
+    );
+    assert_eq!(incompatible.status.code(), Some(3));
+    fs::write(s.root.join("tzim-calls"), "").unwrap();
+    let blocked = s.run(&[root, "--auto", "--force"]);
+    assert_eq!(blocked.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("paused"));
+    assert_eq!(
+        fs::read_to_string(s.root.join("tzim-calls")).unwrap(),
+        "--version\n--capabilities\n"
+    );
+    assert!(s.run(&[root, "--dry-run"]).status.success());
+
+    let resume = s.run(&["resume", "--json"]);
+    assert!(resume.status.success());
+    assert!(String::from_utf8_lossy(&resume.stdout).contains(r#""paused":false"#));
+    assert!(s.run(&["resume"]).status.success());
+    assert!(s.run(&[root, "--auto"]).status.success());
+    let status = s.run(&["status", "--json"]);
+    assert!(status.status.success());
+    let status = auto_tzim_core::json::parse(&status.stdout).unwrap();
+    assert_eq!(
+        status.member("paused").unwrap(),
+        &auto_tzim_core::json::Value::Bool(false)
+    );
+    assert_eq!(
+        status.member("active").unwrap(),
+        &auto_tzim_core::json::Value::Bool(false)
+    );
+    let auto_tzim_core::json::Value::Array(runs) = status.member("last_runs").unwrap() else {
+        panic!("expected run records");
+    };
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].member("state").unwrap(),
+        &auto_tzim_core::json::Value::String("completed".into())
+    );
+}
+
+#[test]
+fn stale_plan_precedes_staging_headroom_and_neither_processes_files() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let root = s.folder("storage-case");
+    let content = fs::read_to_string(s.config()).unwrap();
+    fs::write(
+        s.config(),
+        format!("{content}\n[[folder]]\nname = \"storage\"\nroot = {:?}\nmin_free_bytes = 9223372036854775807\n", root.to_str().unwrap()),
+    ).unwrap();
+
+    let refused = s.run(&["run", "--folder", "storage", "--auto"]);
+    assert_eq!(
+        refused.status.code(),
+        Some(6),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("min_free_bytes"));
+    assert_eq!(
+        fs::read_to_string(s.root.join("tzim-calls")).unwrap(),
+        "--version\n--capabilities\n"
+    );
+    fs::write(s.root.join("tzim-calls"), "").unwrap();
+    let stale = s.run(&[
+        "run",
+        "--folder",
+        "storage",
+        "--auto",
+        "--plan",
+        "00000000000000000000000000000000",
+    ]);
+    assert_eq!(stale.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("stale_plan"));
+    assert_eq!(
+        fs::read_to_string(s.root.join("tzim-calls")).unwrap(),
+        "--version\n--capabilities\n"
+    );
+    assert!(!s.root.join("config/state/staging").exists());
+    assert!(s
+        .run(&["run", "--folder", "storage", "--dry-run"])
+        .status
+        .success());
+}
+
+#[test]
+fn doctor_and_config_validate_emit_single_json_results() {
+    use auto_tzim_core::json::{self, Value};
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let result = |args: &[&str], command: &str| {
+        let output = s.run(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let parsed = json::parse(&output.stdout).unwrap();
+        assert_eq!(parsed.integer("schema").unwrap(), 1);
+        assert_eq!(
+            parsed.member("type").unwrap(),
+            &Value::String("result".into())
+        );
+        assert_eq!(
+            parsed.member("command").unwrap(),
+            &Value::String(command.into())
+        );
+        parsed
+    };
+    let doctor = result(&["doctor", "--json"], "doctor");
+    let tzim = doctor.member("tzim").unwrap();
+    assert_eq!(tzim.integer("result_schema").unwrap(), 2);
+    assert_eq!(
+        doctor.member("state").unwrap().member("ok").unwrap(),
+        &Value::Bool(true)
+    );
+    let validation = result(&["config", "validate", "--json"], "config validate");
+    assert_eq!(validation.member("valid").unwrap(), &Value::Bool(true));
+
+    fs::write(s.config(), "schema = [").unwrap();
+    let invalid = s.run(&["config", "validate", "--json"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    assert!(!invalid.stderr.is_empty());
+}
+
+#[test]
+fn folder_commands_emit_json_profiles() {
+    use auto_tzim_core::json::{self, Value};
+
+    let s = Sandbox::new();
+    let root = s.folder("json-folder");
+    let result = |args: &[&str], action: &str| {
+        let output = s.run(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let record = json::parse(&output.stdout).unwrap();
+        assert_eq!(record.integer("schema").unwrap(), 1);
+        assert_eq!(
+            record.member("command").unwrap(),
+            &Value::String(format!("folder {action}"))
+        );
+        record
+    };
+    result(&["folder", "add", root.to_str().unwrap(), "--json"], "add");
+    result(&["folder", "--json", "list"], "list");
+    let show = result(&["folder", "show", "json-folder", "--json"], "show");
+    assert_eq!(show.member("last_run").unwrap(), &Value::Null);
+    result(
+        &[
+            "folder",
+            "edit",
+            "json-folder",
+            "--name",
+            "renamed",
+            "--json",
+        ],
+        "edit",
+    );
+    let disabled = result(&["folder", "disable", "renamed", "--json"], "disable");
+    let Value::Array(folders) = disabled.member("folders").unwrap() else {
+        panic!("expected profiles");
+    };
+    assert_eq!(folders[0].member("enabled").unwrap(), &Value::Bool(false));
+    result(&["folder", "enable", "renamed", "--json"], "enable");
+    result(&["folder", "remove", "renamed", "--json"], "remove");
+    let empty = result(&["folder", "list", "--json"], "list");
+    assert_eq!(empty.member("folders").unwrap(), &Value::Array(Vec::new()));
+}
+
+#[test]
+fn run_overrides_are_ephemeral_and_explicit_mode_wins() {
+    use auto_tzim_core::json::{self, Value};
+    use std::time::Duration;
+
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let path = s.folder("run-options");
+    for name in ["keep.png", "exclude.png", "other.jpg"] {
+        let file = path.join(name);
+        fs::write(&file, b"example").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+    }
+    let root = path.to_str().unwrap();
+    let before = fs::read(s.config()).unwrap();
+    let output = s.run(&[
+        root,
+        "--dry-run",
+        "--json",
+        "--name",
+        "custom",
+        "--formats",
+        "png",
+        "--exclude",
+        "exclude.png",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let rows: Vec<_> = output
+        .stdout
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| json::parse(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0].member("relative_path").unwrap(),
+        &Value::String("keep.png".into())
+    );
+    assert_eq!(
+        rows[1].member("folder").unwrap(),
+        &Value::String("custom".into())
+    );
+    assert_eq!(fs::read(s.config()).unwrap(), before);
+    assert_eq!(
+        s.run(&[root, "--dry-run", "--formats", "bogus"])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    let empty = s.folder("empty");
+    let root = empty.to_str().unwrap();
+    let mut config = before;
+    config.extend_from_slice(b"\nmode = \"auto\"\n");
+    fs::write(s.config(), config).unwrap();
+    assert!(s.run(&[root]).status.success());
+    assert_eq!(s.run(&[root, "--mode", "confirm"]).status.code(), Some(6));
+}
+
+#[test]
+fn doctor_resolves_default_tzim_on_path() {
+    let s = Sandbox::new();
+    let path = s.folder("bin");
+    let fake = s.fake_tzim();
+    std::os::unix::fs::symlink(fake, path.join("tzim")).unwrap();
+    let output = s.run_scenario(&["doctor", "--json"], &[("PATH", path.to_str().unwrap())]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let record = auto_tzim_core::json::parse(&output.stdout).unwrap();
+    let identity = record.member("tzim").unwrap();
+    assert_eq!(identity.integer("result_schema").unwrap(), 2);
+
+    let empty = s.folder("empty-bin");
+    let missing = s.run_scenario(&["doctor"], &[("PATH", empty.to_str().unwrap())]);
+    assert_eq!(missing.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("tzim not found on PATH"));
+}
+
+#[test]
+fn logs_filters_local_apply_events_and_emits_one_json_object() {
+    use auto_tzim_core::json::{self, Value};
+
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let run = |args: &[&str]| {
+        let output = s.run(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let read = |folder: &str| {
+        let output = run(&["logs", "--folder", folder, "--limit", "1", "--json"]);
+        let record = json::parse(&output.stdout).unwrap();
+        assert_eq!(record.member("type").unwrap(), &Value::String("log".into()));
+        let Value::Array(lines) = record.member("lines").unwrap() else {
+            panic!("expected diagnostics");
+        };
+        lines.clone()
+    };
+    assert!(read("diagnostic").is_empty());
+    let root = s.folder("diagnostic");
+    run(&[root.to_str().unwrap(), "--auto", "--name", "diagnostic"]);
+    let lines = read("DIAGNOSTIC");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        lines[0].member("event").unwrap(),
+        &Value::String("run_finished".into())
+    );
+    assert!(read("different").is_empty());
+    assert!(String::from_utf8_lossy(&run(&["logs"]).stdout).contains("run_finished"));
+}
+
+#[test]
+fn state_schema_is_initialized_once_and_unknown_versions_fail_closed() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let root = s.folder("state-schema");
+    let root = root.to_str().unwrap();
+    let marker = s.root.join("config/state/schema.json");
+    assert!(!marker.exists());
+    assert!(s.run(&["scan", root]).status.success());
+    let initial = fs::read(&marker).unwrap();
+    let schema = auto_tzim_core::json::parse(&initial).unwrap();
+    assert_eq!(schema.integer("schema").unwrap(), 1);
+    assert!(schema.member("created").is_ok());
+    assert!(s.run(&[root, "--auto"]).status.success());
+    assert_eq!(fs::read(&marker).unwrap(), initial);
+
+    fs::write(&marker, br#"{"schema":999}"#).unwrap();
+    let calls = s.root.join("tzim-calls");
+    let before = fs::read(&calls).unwrap();
+    for args in [
+        vec!["run", root, "--auto"],
+        vec!["scan", root],
+        vec!["status", "--json"],
+        vec!["history", "--json"],
+    ] {
+        let output = s.run(&args);
+        assert_eq!(output.status.code(), Some(7), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported state schema: 999"));
+    }
+    assert_eq!(fs::read(calls).unwrap(), before);
+}
+
+#[test]
+fn disabled_profile_also_blocks_its_explicit_path() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("managed");
+    let root = folder.to_str().unwrap();
+    assert!(s
+        .run(&["folder", "add", root, "--name", "saved"])
+        .status
+        .success());
+    assert!(s.run(&["folder", "disable", "saved"]).status.success());
+    for args in [
+        vec!["scan", "--folder", "saved"],
+        vec!["scan", root],
+        vec![root, "--auto", "--force"],
+    ] {
+        let output = s.run(&args);
+        assert_eq!(output.status.code(), Some(6), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("folder_disabled"));
+    }
+    assert!(s.run(&["folder", "enable", "saved"]).status.success());
+    let scan = s.run(&["scan", root, "--json"]);
+    assert!(scan.status.success());
+    let record = auto_tzim_core::json::parse(&scan.stdout).unwrap();
+    assert_eq!(
+        record.member("folder").unwrap(),
+        &auto_tzim_core::json::Value::String("saved".into())
+    );
+}
+
+#[test]
+fn quiet_processing_preserves_saved_plans_and_requested_json() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("quiet-case");
+    let root = folder.to_str().unwrap();
+    let scan = s.run(&["scan", root, "-q"]);
+    assert!(scan.status.success());
+    assert!(scan.stdout.is_empty());
+    assert_eq!(
+        fs::read_dir(s.root.join("config/state/plans"))
+            .unwrap()
+            .count(),
+        1
+    );
+
+    let run = s.run(&[root, "--auto", "--quiet"]);
+    assert!(run.status.success());
+    assert!(run.stdout.is_empty());
+
+    let json = s.run(&[root, "--dry-run", "--quiet", "--json"]);
+    assert!(json.status.success());
+    let record = auto_tzim_core::json::parse(&json.stdout).unwrap();
+    assert_eq!(
+        record.member("type").unwrap(),
+        &auto_tzim_core::json::Value::String("plan".into())
+    );
+
+    let refused = s.run(&[root, "--quiet"]);
+    assert_eq!(refused.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("confirmation requires a terminal"));
+}
+
+#[test]
+fn plan_lifecycle_records_supersession_and_use_without_rewriting_plans() {
+    use auto_tzim_core::json::{self, Value};
+
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("lifecycle");
+    let root = folder.to_str().unwrap();
+    let plans = s.root.join("config/state/plans");
+    let scan = || {
+        let output = s.run(&["scan", root, "--json"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let record = json::parse(&output.stdout).unwrap();
+        let Value::String(id) = record.member("plan_id").unwrap() else {
+            panic!("expected plan id");
+        };
+        id.clone()
+    };
+    let first = scan();
+    let first_file = plans.join(format!("{first}.json"));
+    let first_bytes = fs::read(&first_file).unwrap();
+    let second = scan();
+    let second_file = plans.join(format!("{second}.json"));
+    let second_bytes = fs::read(&second_file).unwrap();
+    let output = s.run(&["run", root, "--auto", "--plan", &second]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bytes = fs::read(plans.join("log.jsonl")).unwrap();
+    let events: Vec<_> = bytes
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| json::parse(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0].member("event").unwrap(),
+        &Value::String("superseded".into())
+    );
+    assert_eq!(events[0].member("plan_id").unwrap(), &Value::String(first));
+    assert_eq!(
+        events[0].member("replaced_by").unwrap(),
+        &Value::String(second.clone())
+    );
+    assert_eq!(
+        events[1].member("event").unwrap(),
+        &Value::String("used".into())
+    );
+    assert_eq!(events[1].member("plan_id").unwrap(), &Value::String(second));
+    assert!(events[1].member("run_id").is_ok());
+    assert_eq!(fs::read(first_file).unwrap(), first_bytes);
+    assert_eq!(fs::read(second_file).unwrap(), second_bytes);
+}
+
+#[test]
+fn apply_retains_selected_plan_and_prunes_only_expired_application_records() {
+    use auto_tzim_core::json::{self, Value};
+    use std::time::Duration;
+
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("retention");
+    let user_file = folder.join("untouched.txt");
+    fs::write(&user_file, b"user data").unwrap();
+    let root = folder.to_str().unwrap();
+    let state = s.root.join("config/state");
+    let run = |args: &[&str]| {
+        let output = s.run(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+    let id = |output: &Output, field: &str| {
+        let record = json::parse(&output.stdout).unwrap();
+        let Value::String(id) = record.member(field).unwrap() else {
+            panic!("expected id");
+        };
+        id.clone()
+    };
+    let age = |file: &std::path::Path| {
+        fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(91 * 24 * 60 * 60))
+            .unwrap();
+    };
+
+    let plan = id(&run(&["scan", root, "--json"]), "plan_id");
+    let plan_file = state.join("plans").join(format!("{plan}.json"));
+    age(&plan_file);
+    let used = id(
+        &run(&["run", root, "--auto", "--plan", &plan, "--json"]),
+        "run_id",
+    );
+    let old_run = state.join("runs").join(used);
+    assert!(plan_file.is_file());
+    age(&old_run.join("run.json"));
+
+    let config = fs::read_to_string(s.config()).unwrap();
+    let retention = |days| {
+        fs::write(
+            s.config(),
+            format!("{config}\nstate_retention_days = {days}\n"),
+        )
+        .unwrap()
+    };
+    retention(-1);
+    let invalid = s.run(&["config", "validate"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("state_retention_days"));
+
+    retention(0);
+    run(&["run", root, "--auto", "--json"]);
+    assert!(plan_file.is_file());
+    assert!(old_run.is_dir());
+
+    retention(1);
+    let shortly_old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    for path in [&plan_file, &old_run.join("run.json")] {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(shortly_old)
+            .unwrap();
+    }
+    let recent = run(&["run", root, "--auto", "--json"]);
+    let kept = id(&recent, "run_id");
+    let recent_plan = state
+        .join("plans")
+        .join(format!("{}.json", id(&recent, "plan_id")));
+    let kept_run = state.join("runs").join(kept);
+    assert!(!plan_file.exists());
+    assert!(!old_run.exists());
+    assert!(kept_run.is_dir());
+
+    age(&kept_run.join("run.json"));
+    age(&recent_plan);
+    fs::write(kept_run.join("note.txt"), b"keep separately added data").unwrap();
+    run(&[root, "--auto", "--json"]);
+    assert_eq!(
+        fs::read(kept_run.join("note.txt")).unwrap(),
+        b"keep separately added data"
+    );
+    assert!(!recent_plan.exists());
+    assert_eq!(fs::read(user_file).unwrap(), b"user data");
+}
+
+#[test]
+fn color_applies_only_to_human_status_labels() {
+    let s = Sandbox::new();
+    s.configure_tzim();
+    let folder = s.folder("color");
+    let file = folder.join("image.png");
+    fs::write(&file, b"fixture").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(SystemTime::now() - std::time::Duration::from_secs(120))
+        .unwrap();
+    let path = folder.to_str().unwrap();
+    let with_color = |args: &[&str], vars: &[(&str, &str)]| {
+        let output = s.run_scenario(args, vars);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout.contains(&0x1b)
+    };
+    assert!(with_color(&["--color", "always", "scan", path], &[]));
+    assert!(!with_color(
+        &["scan", path, "--color", "always", "--json"],
+        &[]
+    ));
+    assert!(!with_color(
+        &[path, "--dry-run", "--no-color"],
+        &[("CLICOLOR_FORCE", "1")]
+    ));
+    assert!(with_color(
+        &["scan", path],
+        &[("NO_COLOR", ""), ("CLICOLOR_FORCE", "1")]
+    ));
+    assert!(!with_color(
+        &["scan", path],
+        &[("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")]
+    ));
+    assert!(!with_color(&["scan", path], &[("CLICOLOR_FORCE", "0")]));
 }

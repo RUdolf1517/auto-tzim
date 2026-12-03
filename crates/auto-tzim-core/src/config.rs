@@ -21,6 +21,7 @@ pub struct Installation {
     pub mode: String,
     pub update_policy: String,
     pub allowed_major_versions: Vec<u32>,
+    pub state_retention_days: u32,
 }
 
 impl Default for Installation {
@@ -30,6 +31,7 @@ impl Default for Installation {
             mode: "confirm".into(),
             update_policy: "notify".into(),
             allowed_major_versions: vec![0],
+            state_retention_days: 90,
         }
     }
 }
@@ -122,17 +124,40 @@ mod tests {
             "schema = 1\n[installation]\n[[folder]]\nname = 'photos'\nroot = '/photos'\n",
         )
         .unwrap();
-        assert_eq!(config.installation.mode, "confirm");
-        assert_eq!(config.installation.update_policy, "notify");
-        assert_eq!(config.installation.allowed_major_versions, [0]);
-        let folder = &config.folder[0];
-        assert!(folder.enabled);
-        assert!(folder.recursive);
-        assert_eq!(folder.min_file_age_seconds, 60);
-        assert_eq!(folder.jobs, 1);
-        assert_eq!(folder.min_free_bytes, 268_435_456);
-        assert_eq!(folder.timeout_seconds, 900);
-        assert_eq!(folder.exclude_globs, [".git/**", ".hg/**", ".svn/**"]);
+        let docs = include_str!("../../../docs/config.md");
+        let installation = docs.split_once("## 3. `[installation]`").unwrap().1;
+        let (installation, folder) = installation.split_once("## 4. `[[folder]]`").unwrap();
+        let folder = folder.split_once("\n## ").unwrap().0;
+        let checks = [
+            (
+                installation,
+                toml::Value::try_from(config.installation).unwrap(),
+            ),
+            (folder, toml::Value::try_from(&config.folder[0]).unwrap()),
+        ];
+        for (reference, actual) in checks {
+            for (field, default) in actual.as_table().unwrap() {
+                let key = format!("| `{field}` |");
+                let row = reference
+                    .lines()
+                    .find(|line| line.starts_with(&key))
+                    .unwrap_or_else(|| panic!("missing documented field {field}"));
+                let value = row.split('|').nth(3).unwrap();
+                if field == "name" || field == "root" {
+                    assert!(!value.contains('`'), "{field} is supplied by the caller");
+                    continue;
+                }
+                let index = value
+                    .find('`')
+                    .unwrap_or_else(|| panic!("missing default for {field}"));
+                let documented = value[index + 1..].split('`').next().unwrap();
+                let parsed = toml::from_str::<toml::Table>(&format!("value = {documented}"))
+                    .ok()
+                    .and_then(|mut table| table.remove("value"))
+                    .unwrap_or_else(|| toml::Value::String(documented.to_owned()));
+                assert_eq!(&parsed, default, "documented default for {field}");
+            }
+        }
     }
 }
 
@@ -162,6 +187,7 @@ pub fn validate_document(input: &str) -> Vec<String> {
                     "mode",
                     "update_policy",
                     "allowed_major_versions",
+                    "state_retention_days",
                 ],
                 &mut errors,
             );
@@ -188,6 +214,14 @@ pub fn validate_document(input: &str) -> Vec<String> {
                 if table.get(key).is_some_and(|v| !v.is_str()) {
                     errors.push(format!("installation.{key}: expected string"));
                 }
+            }
+            if table.get("state_retention_days").is_some_and(|value| {
+                value
+                    .as_integer()
+                    .and_then(|days| u32::try_from(days).ok())
+                    .is_none()
+            }) {
+                errors.push("installation.state_retention_days: expected a nonnegative integer (0–4294967295)".into());
             }
             if table.get("allowed_major_versions").is_some_and(|v| {
                 v.as_array().is_none_or(|a| {
@@ -508,9 +542,19 @@ pub fn config_path() -> Result<PathBuf, ConfigError> {
 
 /// Reads and validates existing settings. Missing files are an empty default configuration.
 pub fn load(path: &std::path::Path) -> Result<Config, ConfigError> {
+    load_snapshot(path).map(|(config, _)| config)
+}
+
+/// Load configuration together with the digest of the exact bytes parsed.
+pub fn load_snapshot(path: &std::path::Path) -> Result<(Config, String), ConfigError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((
+                Config::default(),
+                crate::hash::hex(&crate::hash::sha256(b"")),
+            ))
+        }
         Err(error) => return Err(error.into()),
     };
     let mut errors = validate_document(&text);
@@ -521,7 +565,10 @@ pub fn load(path: &std::path::Path) -> Result<Config, ConfigError> {
         .map_err(|error| ConfigError::Invalid(vec![format!("invalid config: {error}")]))?;
     errors.extend(validate_config(&config));
     if errors.is_empty() {
-        Ok(config)
+        Ok((
+            config,
+            crate::hash::hex(&crate::hash::sha256(text.as_bytes())),
+        ))
     } else {
         Err(ConfigError::Invalid(errors))
     }
@@ -572,6 +619,30 @@ pub fn validate_environment(config: &Config) -> Vec<String> {
     errors
 }
 
+/// Validate profile options shared by saved profiles and one-shot runs.
+pub fn profile_option_errors(folder: &Folder, label: &str) -> Vec<String> {
+    let mut errors = Vec::new();
+    let name = &folder.name;
+    if name.trim() != name
+        || name.is_empty()
+        || name.chars().count() > 120
+        || name.chars().any(char::is_control)
+    {
+        errors.push(format!(
+            "{label}.name: expected 1–120 characters without control or surrounding spaces"
+        ));
+    }
+    if folder.exclude_globs.iter().any(String::is_empty) {
+        errors.push(format!("{label}.exclude_globs: empty pattern"));
+    }
+    for format in &folder.formats {
+        if !["png", "gzip", "zip", "ico", "jpeg", "tiff", "zlib"].contains(&format.as_str()) {
+            errors.push(format!("{label}.formats: unsupported format {format}"));
+        }
+    }
+    errors
+}
+
 /// Validate all values that have been decoded into the schema.
 pub fn validate_config(config: &Config) -> Vec<String> {
     let mut errors = Vec::new();
@@ -592,15 +663,6 @@ pub fn validate_config(config: &Config) -> Vec<String> {
     for (index, folder) in config.folder.iter().enumerate() {
         let label = format!("folder[{index}]");
         let name = &folder.name;
-        if name.trim() != name
-            || name.is_empty()
-            || name.chars().count() > 120
-            || name.chars().any(char::is_control)
-        {
-            errors.push(format!(
-                "{label}.name: expected 1–120 characters without control or surrounding spaces"
-            ));
-        }
         for previous in &config.folder[..index] {
             if previous.name.to_lowercase() == name.to_lowercase() {
                 errors.push(format!("{label}.name: duplicate_name"));
@@ -637,14 +699,7 @@ pub fn validate_config(config: &Config) -> Vec<String> {
         if !(1..=21_600).contains(&folder.timeout_seconds) {
             errors.push(format!("{label}.timeout_seconds: expected 1–21600"));
         }
-        if folder.exclude_globs.iter().any(String::is_empty) {
-            errors.push(format!("{label}.exclude_globs: empty pattern"));
-        }
-        for format in &folder.formats {
-            if !["png", "gzip", "zip", "ico", "jpeg", "tiff", "zlib"].contains(&format.as_str()) {
-                errors.push(format!("{label}.formats: unsupported format {format}"));
-            }
-        }
+        errors.extend(profile_option_errors(folder, &label));
     }
     errors
 }
@@ -860,7 +915,7 @@ pub fn save(
 }
 
 #[cfg(unix)]
-fn create_private_directory(path: &std::path::Path) -> Result<(), ConfigError> {
+pub(crate) fn create_private_directory(path: &std::path::Path) -> Result<(), ConfigError> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     if path.exists() {
         return Ok(());
@@ -874,6 +929,27 @@ fn create_private_directory(path: &std::path::Path) -> Result<(), ConfigError> {
         Err(error) => return Err(error.into()),
     }
     Ok(())
+}
+
+/// Serialize a saved folder profile for machine-readable CLI output.
+pub fn folder_json(folder: &Folder) -> String {
+    use crate::planner::json_string;
+
+    let list = |items: &[String]| {
+        items
+            .iter()
+            .map(|item| json_string(item))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    format!(
+        "{{\"name\":{},\"root\":{},\"enabled\":{},\"recursive\":{},\"include_hidden\":{},\"cross_filesystems\":{},\"follow_symlinks\":{},\"allow_hard_links\":{},\"allow_cloud_sync\":{},\"formats\":[{}],\"transforms\":[{}],\"exclude_globs\":[{}],\"min_file_age_seconds\":{},\"jobs\":{},\"min_free_bytes\":{},\"timeout_seconds\":{}}}",
+        json_string(&folder.name), json_string(&folder.root.to_string_lossy()), folder.enabled,
+        folder.recursive, folder.include_hidden, folder.cross_filesystems, folder.follow_symlinks,
+        folder.allow_hard_links, folder.allow_cloud_sync, list(&folder.formats), list(&folder.transforms),
+        list(&folder.exclude_globs), folder.min_file_age_seconds, folder.jobs, folder.min_free_bytes,
+        folder.timeout_seconds,
+    )
 }
 
 /// Serialize one folder profile for display.

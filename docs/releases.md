@@ -15,13 +15,15 @@ what a profile may rely on. Adding a command or a config field is minor. Making 
 validation rule, a narrower default — is minor only if the reason is documented and the previous behaviour was unsafe;
 otherwise it is a major change, because someone's automation may depend on it.
 
+The CLI and TUI have separate release versions. The CLI package is currently `0.1.0`. The planned first TUI package is `0.1.0`, targeted at project milestone v0.2. Record compatible core and state schema versions in each component's release notes. See the [component version tracks](roadmap.md#1-project-milestones-and-component-versions).
+
 ## 2. What a release will contain
 
 | Artifact | Channel | Notes |
 | --- | --- | --- |
 | `auto-tzim` binary, static musl (Linux x86_64, aarch64) and macOS (x86_64, aarch64) | GitHub releases | one file per target plus a `.tar.gz`; no runtime, no interpreter, nothing to install alongside it |
-| `auto-tzim-tui` binary (v0.2) | GitHub releases, separate artifact | optional; a user who wants the CLI never downloads it (D-34) |
-| `auto-tzim-qt` package (v0.4) | GitHub releases, **separate package** | its own dependency on the Qt runtime; a packager of the CLI does not inherit Qt (D-34) |
+| `auto-tzim-tui` 0.1.0 (project milestone v0.2) | GitHub releases, separate artifact | optional; a user who wants the CLI never downloads it (D-34) |
+| `auto-tzim-gui` package (project milestone v0.4) | GitHub releases, **separate package** | desktop dependencies are scoped to the GUI package (D-34) |
 | `auto-tzim` crate on **crates.io** | `cargo install auto-tzim` | built from source on the user's machine; not byte-identical to a release artifact (different compiler), and verified afterwards by the same checks (D-36) |
 | `SHA256SUMS` | GitHub releases | one line per artifact; every published file is listed |
 | source archives | GitHub | generated from the tag; `Cargo.lock` is committed, so a rebuild is reproducible |
@@ -30,6 +32,14 @@ otherwise it is a major change, because someone's automation may depend on it.
 
 Release notes state: the version, the supported `tzim` versions, the platforms actually tested, any change to defaults,
 and any change to the network surface.
+
+Run **CLI release build** on the candidate commit and download the `auto-tzim-cli-release` workflow artifact. The
+workflow also runs on `v*` tags. It builds for all four release targets with the pinned Rust toolchain, checks that
+the Linux executables are statically linked, and runs `auto-tzim --version` from each extracted archive on its
+target platform. The combined artifact contains the four executables, four archives, and `SHA256SUMS`.
+
+Verify the downloaded files with `shasum -a 256 -c SHA256SUMS` before uploading them to a GitHub release. The
+archives preserve the executable bit and include `LICENSE`. For a standalone binary, run `chmod +x` before use.
 
 **Publication order is mandatory.** `auto-tzim` depends on `auto-tzim-core` by version, so the core is published
 **first** and the CLI second. This is not a preference: before the core exists on the registry, packaging the CLI fails

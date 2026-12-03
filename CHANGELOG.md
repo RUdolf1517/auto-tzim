@@ -3,9 +3,17 @@
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
-Nothing has been released. There is no version of `auto-tzim` that can be installed, and no tag in this repository.
+The first public release is pending. See the [README](README.md) to build the CLI from source.
 
 ## [Unreleased]
+
+### CLI 0.1.0 development
+
+- Added read-only plans and plan-bound apply in confirmation and automatic modes.
+- Added local status, history, logs, pause and resume, and configurable state retention.
+- Added journaled replacement and crash recovery. A source change detected before replacement is recorded as `skipped_changed`.
+- Added terminal progress and color controls, quiet output, and JSON output for automation.
+- Added a GitHub Actions workflow to build the four CLI distribution packages and generate `SHA256SUMS`.
 
 ### Fixed — the leftovers of the sweep, and the audit closed (2026-11-02)
 

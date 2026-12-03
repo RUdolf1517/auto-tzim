@@ -1,7 +1,6 @@
 # State, history and locks
 
-> **Status: specification, no implementation.** The layout below is a plan; the first implementation must match it or
-> bring a decision.
+> **Implementation status.** This page combines the intended v0.1 record contract with implementation notes. The development branch stores plans, history, staging, cooldown and the eligibility cache in `state/` beside `config.toml`. The lock directory is resolved separately, with `AUTO_TZIM_HOME/locks` used when that variable is set. Some record fields and retention rules are still pending.
 > Related: [architecture](architecture.md) · [cli](cli.md) · [recovery](recovery.md) · [privacy](privacy.md)
 
 Everything `auto-tzim` remembers lives in **plain files under `AUTO_TZIM_HOME`**: no database engine, no C dependency, no
@@ -18,25 +17,30 @@ database's guarantees are assumed.
 $AUTO_TZIM_HOME/
   config.toml                    # 0600, atomic replacement
   state/
-    schema.json                  # {"schema":1,"created":"…"} written once
+    schema.json                  # schema 1 and initialization timestamp
     runs/
       <run_id>/
-        run.json                 # header at start, finalised at end (atomic replace)
-        files.jsonl              # append-only: one row per file outcome
-        journal.jsonl            # append-only: the install journal (apply only)
-        proposal.txt             # the exact text the user approved (confirm mode)
+        run.json                 # run summary, atomically finalized
+        proposal.txt             # exact prompt shown for confirm or decline
+        files.jsonl              # append-only file outcomes
+        journal.jsonl            # install and recovery journal, when applicable
+        in-flight.json           # temporary marker for the current file
     plans/
-      <plan_id>.json             # immutable once written
-      log.jsonl                  # append-only: plan lifecycle (used / superseded)
-    eligibility.jsonl            # append-only cache with periodic compaction
-    last-compression.json        # atomic replace: canonical root → when it was last compressed
-    locks/
-      run.lock                   # created exclusively; holds pid + start-time discriminator
-  logs/
-    auto-tzim.log                # JSONL, rotated by size
+      log.jsonl                 # append-only plan transitions
+      <plan_id>.json             # immutable saved candidate plan
+    staging/
+      <run_id>/                  # private working copies and install reservations
+    eligibility.jsonl            # cached outcomes, compacted by the writer
+    last-compression.json        # per-root cooldown state
+    paused                       # present while future apply runs are paused
+  locks/
+    config.lock                  # kernel lock and holder diagnostics
+    run.lock                     # kernel lock and holder diagnostics
 ```
 
-Every file above is `0600`, every directory `0700`, where the platform supports it.
+New state files and private directories are created with restrictive Unix permissions. An interactive batch stores its full prompt with each folder run record. Apply diagnostics live in `logs/auto-tzim.log` beside `config.toml`, with one rotated sibling. Each file is capped at 1 MiB. The reader shows the last 30 days of events.
+
+An existing unsupported or unreadable schema marker stops readers and writers with exit `7`. A directory from an earlier development build can be read without a marker. The next successful plan publication or apply initializes it.
 
 ## 2. The three primitives
 
@@ -63,12 +67,9 @@ Used for `files.jsonl`, `journal.jsonl`, `log.jsonl` and `eligibility.jsonl`. Ap
 crash can damage **at most the last line**, and a reader can detect that by one rule — a line that is not valid JSON is
 treated as an incomplete trailing write, reported in `--json` as `tail_recovered: true`, and never rewritten.
 
-### 2.3 `create_exclusive(path, bytes)`
+### 2.3 Kernel locks and exclusive creation
 
-`OpenOptions::new().create_new(true)` — the kernel guarantees that exactly one process succeeds. Used **only** for the run
-lock. The consequence, stated plainly: a lock left by a killed process stays on disk. That is intentional — the
-specification forbids automatic stealing (see §5) — so a stale lock is *reported*, with the pid and start time in it, and
-a human decides.
+Both config and run locks use `File::try_lock()` (D-53). The diagnostic file persists and the kernel releases its lock when the holder exits. Exclusive creation is also used for separate run directories' files and temporary records to detect collisions.
 
 ## 3. What each file contains
 
@@ -107,23 +108,23 @@ Rules:
 
 ### 3.3 `runs/<run_id>/journal.jsonl`
 
-Written only by an apply (D-29). One line per install step, so a crash can be replayed:
+Apply writes one record per install step (D-29). Common fields are `v`, `ts`, `step`, `file` and `file_raw_b64`.
 
-```json
-{"v":1,"ts":"…","file":"a.png","step":"stat","identity":{"dev":1,"ino":42,"size":1258291,"mtime_ns":…}}
-{"v":1,"ts":"…","file":"a.png","step":"staged","staged":"runs/<id>/stage/a.png","sha256":"…"}
-{"v":1,"ts":"…","file":"a.png","step":"replaced","old":".auto-tzim-old-<run>-07","sha256":"…"}
-{"v":1,"ts":"…","file":"a.png","step":"committed"}
-```
+| Step | Additional fields and purpose |
+| --- | --- |
+| `stat` | `identity` records the original device, inode, size and nanosecond modification time. |
+| `staged` | `staged_raw_b64` and `sha256` identify the verified staged copy. |
+| `replaced` | `old`, `sha256`, `reserved_dev`, `reserved_ino`, `replacement_dev` and `replacement_ino` record the intent before moving the original. |
+| `discarded` | Apply detected a changed source before moving it. Replay may remove the reservation identified in `replaced`. |
+| `committed` | The replacement is installed and the backup has been removed. |
 
-The `replaced` line is written **before** the rename-away and the `committed` line after the unlink, so a crash between them
-is resolvable by re-reading the filesystem — which is what [recovery](recovery.md) §1a does.
+[Recovery](recovery.md) uses the recorded identities and the filesystem to resolve an interrupted install.
 
 ### 3.4 `plans/<plan_id>.json` and `plans/log.jsonl`
 
 One file **per folder**, written once and **never modified**; its lifecycle is a row in `log.jsonl` (`used`,
 `superseded`). A batch of three folders produces three plan files, three ids and three hashes, each recording its own
-canonical root ([D-57](manager/DECISIONS.md)) — never one blob covering several trees.
+canonical root ([D-57](manager/DECISIONS.md)) — never one blob covering several trees. The log records use after an apply is approved and supersession when a newer plan for the same root is published. `status` derives pending plans from the immutable plan files and run records, which also cover a crash between publication and the log append.
 
 **Publication is `hard_link`, not `rename`** ([D-60](manager/DECISIONS.md)): the temp file is written, `fs::hard_link(tmp, final)`
 creates the final name **only if it is free** (`EEXIST` means the id is taken ⇒ `plan_id_collision`, exit `7`), then the temp is
@@ -228,12 +229,12 @@ whole file.
 
 | Artefact | Default retention | Configurable |
 | --- | --- | --- |
-| `runs/<run_id>/` | 90 days | yes |
+| `runs/<run_id>/` | 90 days after finalization | `installation.state_retention_days` |
 | `logs/` | 30 days and a size cap | yes |
-| `plans/` | 90 days, or until superseded | yes |
+| `plans/` | 90 days | `installation.state_retention_days`. Early expiry on supersession is pending |
 | `eligibility.jsonl` | compacted at a documented size, entries expire with the cache rules | yes |
 
-Retention deletes records, never user files, and it runs **after** the lock is taken, never concurrently with a write.
+An approved apply prunes expired plans and finalized history under the run lock, after recovery. The selected plan, any run that still has a plan or staging directory, and any run directory with unknown contents are kept. Scan and declined proposals do not prune records.
 
 ## 8. Schema versioning
 

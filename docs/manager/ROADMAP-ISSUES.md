@@ -43,7 +43,7 @@ being delivered. Only one version has issues.
 | v0.1 — MVP | #1…#9 (AT-01…AT-09), assignment #10 | **prepared**, not started (AT-07 struck by D-28) | [GATES.md](GATES.md) — 17 rows, 23 invariants at one final SHA |
 | v0.2 — scheduler, TUI, `update-check` | none yet | deliberately not created | written before its first line, from [roadmap §3](../roadmap.md) |
 | v0.3 — controlled update | none yet | deliberately not created | charter §11.3 real upgrade test, from [roadmap §4](../roadmap.md) |
-| v0.4 — Qt GUI | none yet | deliberately not created | from [roadmap §5](../roadmap.md) |
+| v0.4 — desktop GUI | none yet | deliberately not created | from [roadmap §5](../roadmap.md) |
 
 **Why v0.2+ has no issues.** An issue set written today would describe software whose contracts have not been through a
 single release, and every one of them would be rewritten after the first real user report. The version is committed in the
@@ -64,7 +64,7 @@ same `run --once` and has no eligibility rules of its own, and the mode gate of 
 > action). AT-02 has not started: each stage begins on the owner's word.
 
 **Scope.** A Rust workspace (D-33) with two crates, `auto-tzim-core` (library) and `auto-tzim` (binary) — the names are
-fixed by D-36 because they are published and a crate name is forever; the `tui` and `qt` crates are *not* created.
+fixed by D-36 because they are published and a crate name is forever; the TUI and GUI crates are *not* created.
 `Cargo.toml` with `[[bin]] name = "auto-tzim"`, committed `Cargo.lock`, `rust-toolchain.toml` pinning the MSRV,
 `deny.toml`, CI on `ubuntu-latest` and `macos-latest` on the pinned toolchain, and a job that fails on an unpinned
 dependency.
@@ -77,7 +77,7 @@ produces a binary named `auto-tzim`; CI green at a recorded head SHA; no behavio
 **Tests.** Build and run smoke on both platforms; `--help` exit `0`; unknown command exit `2`; a dependency without a
 version pin fails CI; the installed binary's name is `auto-tzim` and its `--version` prints one line.
 
-**Out of scope.** Config, discovery, planner, runner, state, scheduler, TUI, Qt, network.
+**Out of scope.** Config, discovery, planner, runner, state, scheduler, TUI, desktop GUI, network.
 
 **Brief.** [HANDOFF-AT-01](HANDOFF-AT-01.md) — the six acceptance points, the negative control that is part of the
 deliverable, and the two traps already present in the documents.
@@ -240,9 +240,9 @@ document claims `tzim --dry-run` behaviour or predicted savings.
 
 ---
 
-## Stage 2 — v0.2 (not assigned)
+## Stage 2 — project milestone v0.2 (not assigned)
 
-launchd user agent and systemd user timer, the same core, no second eligibility path, no catch-up storm, then a TUI on
+launchd user agent and systemd user timer, the same core, no second eligibility path, no catch-up storm, then the first `auto-tzim-tui` release (planned version `0.1.0`) on
 the same core. Gates: no overlapping runs under a forced schedule, `pause`/`disable` provably change OS state, no prompt
 in any non-TTY path, UI contains no discovery/runner/updater code.
 
@@ -254,7 +254,7 @@ installed version. A formula review alone is not evidence.
 
 ## Stage 4 — v0.4 (not assigned)
 
-Qt GUI as a **separate binary and package** built on the same core crate (D-34), dangerous changes behind a confirmation
+Desktop GUI (`auto-tzim-gui`, `eframe` / `egui`) as a **separate binary and package** built on the same core crate (D-34), dangerous changes behind a confirmation
 whose default is **No**,
 packaging and notarisation documented before a release.
 
